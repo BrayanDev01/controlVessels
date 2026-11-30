@@ -74,7 +74,12 @@ const routes = [
         path: '/purgatory',
         name: 'Purgatorio',
         component: Purgatory
-    }
+    },
+    {
+        path: '/checklists',
+        name: 'checklists',
+        component: () => import('../views/Checklists.vue'),
+    },
 ]
 
 const router = createRouter({

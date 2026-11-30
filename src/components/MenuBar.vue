@@ -35,6 +35,13 @@ export default{
                     }
                 },
                 {
+                    label: 'Checklists',
+                    icon: 'pi pi-check-square',
+                    command: () => {
+                        this.$router.push('/checklists');
+                    }
+                },
+                {
                     label: 'Anomalias',
                     icon: 'pi pi-tag',
                     command: () => {
@@ -119,6 +126,9 @@ export default{
             <router-link to="/anomalies" class="buttonLink" v-if="userInfo?.accessLevel < 1">
                 <div>Anomalias</div>
             </router-link>
+            <!-- <router-link to="/checklists" class="buttonLink" v-if="userInfo?.accessLevel < 1">
+                <div>Checklists</div>
+            </router-link> -->
             <div class="buttonLink" @click="logOut()">
                 <div>Sair</div>
             </div>
