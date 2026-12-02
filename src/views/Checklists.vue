@@ -187,6 +187,52 @@ export default {
             this.showView = false;
             this.showActionPlan = true;
         },
+        // ---------- Exclusões ----------
+        async deleteExecution(e) {
+            const planos = this.actionPlans.filter((p) => p.execution?.objectId === e.objectId);
+            const aviso = planos.length ? `\n\nOs ${planos.length} plano(s) de ação vinculado(s) também serão excluídos.` : '';
+            if (!window.confirm(`Excluir o checklist "${e.templateName}" de ${e.objeto} (${formatDate(e.dataExecucao, true)})?${aviso}`)) return;
+            try {
+                // busca no servidor para não deixar plano órfão caso a lista local esteja desatualizada
+                const vinculados = await list('ChecklistActionPlan', {
+                    where: JSON.stringify({ execution: pointer('ChecklistExecution', e.objectId) }),
+                    keys: 'objectId',
+                });
+                await Promise.all(vinculados.map((p) => remove('ChecklistActionPlan', p.objectId)));
+                await remove('ChecklistExecution', e.objectId);
+                this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: 'Checklist realizado excluído', life: 3000 });
+                this.reloadPlans();
+            } catch (error) {
+                console.log(error);
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: 'Erro ao excluir checklist realizado', life: 3000 });
+            }
+        },
+        async deletePlan(p) {
+            if (!window.confirm(`Excluir o plano de ação do item "${p.itemLabel}" (${p.objeto})?`)) return;
+            try {
+                await remove('ChecklistActionPlan', p.objectId);
+                // se não sobrou nenhum plano pendente, o checklist bloqueado é liberado
+                const execId = p.execution?.objectId;
+                if (execId) {
+                    const pendentes = await count('ChecklistActionPlan', {
+                        execution: pointer('ChecklistExecution', execId),
+                        status: { $ne: 'Concluído' },
+                    });
+                    const exec = this.executions.find((e) => e.objectId === execId);
+                    if (pendentes === 0 && exec?.status === 'Bloqueado') {
+                        await update('ChecklistExecution', execId, {
+                            status: 'Liberado após ação',
+                            dataLiberacao: { __type: 'Date', iso: new Date().toISOString() },
+                        });
+                    }
+                }
+                this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: 'Plano de ação excluído', life: 3000 });
+                this.reloadPlans();
+            } catch (error) {
+                console.log(error);
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: 'Erro ao excluir plano de ação', life: 3000 });
+            }
+        },
         reloadPlans() {
             this.getActionPlans();
             this.getExecutions();
@@ -379,6 +425,11 @@ export default {
                                 <Tag :value="data.status" :severity="statusSeverity(data.status)" />
                             </template>
                         </Column>
+                        <Column header="Ações" v-if="canManage" style="width: 80px">
+                            <template #body="{ data }">
+                                <Button icon="pi pi-trash" rounded text severity="danger" @click.stop="deleteExecution(data)" />
+                            </template>
+                        </Column>
                     </DataTable>
                 </TabPanel>
 
@@ -448,6 +499,11 @@ export default {
                         <Column field="status" header="Status" sortable>
                             <template #body="{ data }">
                                 <Tag :value="data.status" :severity="statusPlanoSeverity(data.status)" />
+                            </template>
+                        </Column>
+                        <Column header="Ações" v-if="canManage" style="width: 80px">
+                            <template #body="{ data }">
+                                <Button icon="pi pi-trash" rounded text severity="danger" @click.stop="deletePlan(data)" />
                             </template>
                         </Column>
                     </DataTable>
