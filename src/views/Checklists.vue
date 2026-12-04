@@ -229,6 +229,10 @@ export default {
             this.showActionPlan = true;
         },
         abrirLiberacao(execution, mode) {
+            if (mode === 'assinar') {
+                this.$router.push(`/checklists/assinar/${execution.objectId}`);
+                return;
+            }
             this.liberacaoExecution = execution;
             this.liberacaoMode = mode;
             this.showView = false;

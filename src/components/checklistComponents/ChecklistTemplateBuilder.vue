@@ -6,6 +6,8 @@ import MultiSelect from 'primevue/multiselect';
 import Checkbox from 'primevue/checkbox';
 import InputSwitch from 'primevue/inputswitch';
 
+const MSG_SAIR = 'Você vai perder as alterações feitas neste checklist.\n\nDeseja realmente sair?';
+
 function emptyForm() {
     return { objectId: null, name: '', objetosIds: [], descricao: '', limiteCritico: 0, ativo: true, items: [] };
 }
@@ -24,6 +26,7 @@ export default {
             criticidades: CRITICIDADES,
             tiposCampo: TIPOS_CAMPO,
             objetosOptions: [],
+            snapshot: '',
             saving: false,
         };
     },
@@ -36,7 +39,11 @@ export default {
     },
     watch: {
         async visible(v) {
-            if (!v) return;
+            if (!v) {
+                document.removeEventListener('keydown', this.onKeydown);
+                return;
+            }
+            document.addEventListener('keydown', this.onKeydown);
             this.getObjetos();
             if (this.template) {
                 const t = JSON.parse(JSON.stringify(this.template));
@@ -56,6 +63,7 @@ export default {
             } else {
                 this.form = emptyForm();
             }
+            this.snapshot = JSON.stringify(this.form);
         },
     },
     methods: {
@@ -187,9 +195,26 @@ export default {
                 this.saving = false;
             }
         },
+        // ---- proteção contra fechar sem querer (ESC, X, Cancelar) ----
+        onKeydown(e) {
+            // ESC de um Dropdown/Calendar aberto já foi tratado pelo próprio componente
+            if (e.key !== 'Escape' || !this.visible || e.defaultPrevented) return;
+            e.preventDefault();
+            this.pedirFechar();
+        },
+        pedirFechar() {
+            if (this.saving) return;
+            if (!this.temDados() || window.confirm(MSG_SAIR)) this.close();
+        },
+        temDados() {
+            return JSON.stringify(this.form) !== this.snapshot;
+        },
         close() {
             this.$emit('update:visible', false);
         },
+    },
+    beforeUnmount() {
+        document.removeEventListener('keydown', this.onKeydown);
     },
 };
 </script>
@@ -197,7 +222,8 @@ export default {
 <template>
     <Dialog
         :visible="visible"
-        @update:visible="close"
+        @update:visible="pedirFechar"
+        :closeOnEscape="false"
         modal
         maximizable
         :draggable="false"
@@ -369,7 +395,7 @@ export default {
         </div>
 
         <template #footer>
-            <Button label="Cancelar" class="rejectButton" @click="close" />
+            <Button label="Cancelar" class="rejectButton" @click="pedirFechar" />
             <Button label="Salvar checklist" icon="pi pi-check" class="acceptButton" :loading="saving" @click="save" />
         </template>
     </Dialog>

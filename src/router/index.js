@@ -81,6 +81,12 @@ const routes = [
         component: () => import('../views/Checklists.vue'),
     },
     {
+        path: '/checklists/assinar/:id',
+        name: 'checklistAssinatura',
+        component: () => import('../views/ChecklistAssinatura.vue'),
+        meta: { public: true }, // não exige login: a senha é pedida na hora de assinar
+    },
+    {
         path: '/checklists/cadastros',
         name: 'checklistCadastros',
         component: () => import('../views/ChecklistCadastros.vue'),
@@ -93,6 +99,7 @@ const router = createRouter({
 })
 
 router.beforeEach((to, from, next) => {
+    if (to.meta?.public) return next();
     const store = userInfoStore();
     if (to.name !== 'login' && store.returnInfos === null && localStorage.getItem('loggedUser') === null){
       next({ name:'login' })
@@ -102,4 +109,4 @@ router.beforeEach((to, from, next) => {
     }
 })
 
-export default router
+export default router

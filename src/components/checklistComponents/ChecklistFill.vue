@@ -19,6 +19,8 @@ import {
 import EvidenceGallery from './EvidenceGallery.vue';
 import SelectButton from 'primevue/selectbutton';
 
+const MSG_SAIR = 'Você vai perder todas as respostas e fotos já preenchidas neste checklist.\n\nDeseja realmente sair?';
+
 export default {
     components: { EvidenceGallery, SelectButton },
     props: {
@@ -72,7 +74,12 @@ export default {
             if (this.visible && this.passo === 1) this.getPendenciasHerdadas();
         },
         visible(v) {
-            if (v) this.init();
+            if (v) {
+                this.init();
+                document.addEventListener('keydown', this.onKeydown);
+            } else {
+                document.removeEventListener('keydown', this.onKeydown);
+            }
         },
     },
     methods: {
@@ -227,9 +234,26 @@ export default {
                 this.saving = false;
             }
         },
+        // ---- proteção contra fechar sem querer (ESC, X, Cancelar) ----
+        onKeydown(e) {
+            // ESC de um Dropdown/Calendar aberto já foi tratado pelo próprio componente
+            if (e.key !== 'Escape' || !this.visible || e.defaultPrevented) return;
+            e.preventDefault();
+            this.pedirFechar();
+        },
+        pedirFechar() {
+            if (this.saving) return;
+            if (!this.temDados() || window.confirm(MSG_SAIR)) this.close();
+        },
+        temDados() {
+            return !!this.obs.trim() || this.respostas.some((r) => !vazio(r.valor) || (r.obs || '').trim() || r.evidencias.length);
+        },
         close() {
             this.$emit('update:visible', false);
         },
+    },
+    beforeUnmount() {
+        document.removeEventListener('keydown', this.onKeydown);
     },
 };
 </script>
@@ -237,7 +261,8 @@ export default {
 <template>
     <Dialog
         :visible="visible"
-        @update:visible="close"
+        @update:visible="pedirFechar"
+        :closeOnEscape="false"
         modal
         maximizable
         :draggable="false"
@@ -422,7 +447,7 @@ export default {
         </div>
 
         <template #footer>
-            <Button label="Cancelar" class="rejectButton" @click="close" />
+            <Button label="Cancelar" class="rejectButton" @click="pedirFechar" />
             <Button
                 :label="avaliacao.bloqueado ? `Finalizar passo ${passo} (CRÍTICO)` : `Finalizar passo ${passo}`"
                 :icon="avaliacao.bloqueado ? 'pi pi-ban' : 'pi pi-check'"
