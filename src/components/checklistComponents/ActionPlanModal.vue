@@ -1,11 +1,11 @@
 <script>
-import { list, pointer, update, uploadFile } from '../../services/checklistApi.js';
+import { apiError, callFunction, update, uploadFile } from '../../services/checklistApi.js';
 import {
+    STATUS_PLANO,
     criticidadeInfo,
     formatDate,
-    fromParseDate,
+    isQualidade,
     statusPlanoSeverity,
-    toParseDate,
 } from '../../utils/checklistUtils.js';
 import EvidenceGallery from './EvidenceGallery.vue';
 
@@ -21,117 +21,108 @@ export default {
             userInfos: JSON.parse(localStorage.getItem('loggedUser')),
             form: null,
             saving: false,
-            uploading: { evidenciaAntes: false, evidenciaDepois: false },
+            uploading: false,
+            reprovando: false,
+            motivo: '',
         };
     },
     computed: {
-        concluido() {
-            return this.form?.status === 'Concluído';
+        editavel() {
+            return [STATUS_PLANO.ABERTO, STATUS_PLANO.REPROVADO].includes(this.form?.status);
+        },
+        podeAvaliar() {
+            return this.form?.status === STATUS_PLANO.AGUARDANDO && isQualidade(this.userInfos);
         },
     },
     watch: {
         visible(v) {
             if (!v || !this.plan) return;
             const p = JSON.parse(JSON.stringify(this.plan));
-            this.form = {
-                ...p,
-                prazo: fromParseDate(p.prazo),
-                evidenciaAntes: p.evidenciaAntes || [],
-                evidenciaDepois: p.evidenciaDepois || [],
-            };
+            this.form = { ...p, evidenciaAntes: p.evidenciaAntes || [], evidenciaDepois: p.evidenciaDepois || [], comentarioDepois: p.comentarioDepois || '' };
+            this.reprovando = false;
+            this.motivo = '';
         },
     },
     methods: {
         criticidadeInfo,
         formatDate,
         statusPlanoSeverity,
-        async onUpload(event, campo) {
-            this.uploading[campo] = true;
+        async onUpload(event) {
+            this.uploading = true;
             try {
-                for (const file of event.files) {
-                    this.form[campo].push(await uploadFile(file));
-                }
+                for (const file of event.files) this.form.evidenciaDepois.push(await uploadFile(file));
             } catch (error) {
                 console.log(error);
-                this.$toast.add({ severity: 'error', summary: 'Erro', detail: 'Falha ao enviar arquivo', life: 4000 });
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error, 'Falha ao enviar foto'), life: 4000 });
             } finally {
-                this.uploading[campo] = false;
+                this.uploading = false;
             }
         },
-        validarConclusao() {
-            const f = this.form;
-            if (!f.descricaoProblema?.trim()) return 'Descreva o problema.';
-            if (!f.acaoProposta?.trim()) return 'Descreva a ação tomada.';
-            if (!f.responsavel?.trim()) return 'Informe o responsável.';
-            if (!f.registroAntes?.trim()) return 'Preencha o registro do ANTES.';
-            if (!f.evidenciaAntes.length) return 'Anexe pelo menos uma evidência do ANTES.';
-            if (!f.registroDepois?.trim()) return 'Preencha o registro do DEPOIS.';
-            if (!f.evidenciaDepois.length) return 'Anexe pelo menos uma evidência do DEPOIS.';
-            return null;
-        },
-        async save(concluir = false) {
-            if (concluir) {
-                const erro = this.validarConclusao();
-                if (erro) {
-                    this.$toast.add({ severity: 'warn', summary: 'Não é possível concluir', detail: erro, life: 4500 });
-                    return;
-                }
-            }
+        async salvarRascunho() {
             this.saving = true;
-            const f = this.form;
-            const body = {
-                descricaoProblema: f.descricaoProblema || '',
-                causaRaiz: f.causaRaiz || '',
-                acaoProposta: f.acaoProposta || '',
-                responsavel: f.responsavel || '',
-                prazo: toParseDate(f.prazo),
-                registroAntes: f.registroAntes || '',
-                evidenciaAntes: f.evidenciaAntes,
-                registroDepois: f.registroDepois || '',
-                evidenciaDepois: f.evidenciaDepois,
-                status: concluir ? 'Concluído' : (f.acaoProposta?.trim() ? 'Em andamento' : 'Aberto'),
-            };
-            if (concluir) {
-                body.dataConclusao = toParseDate(new Date());
-                body.concluidoPor = this.userInfos?.name || this.userInfos?.username || '';
-            }
             try {
-                await update('ChecklistActionPlan', f.objectId, body);
-                if (concluir) await this.verificarLiberacao();
-                this.$toast.add({
-                    severity: 'success',
-                    summary: 'Sucesso!',
-                    detail: concluir ? 'Plano de ação concluído' : 'Plano de ação salvo',
-                    life: 3000,
+                await update('ChecklistActionPlan', this.form.objectId, {
+                    evidenciaDepois: this.form.evidenciaDepois,
+                    comentarioDepois: this.form.comentarioDepois.trim(),
                 });
+                this.$toast.add({ severity: 'success', summary: 'Salvo', detail: 'Rascunho salvo', life: 2500 });
                 this.$emit('reGet');
-                this.close();
             } catch (error) {
-                console.log(error);
-                this.$toast.add({ severity: 'error', summary: 'Erro', detail: error?.response?.data?.error || 'Erro ao salvar plano', life: 4000 });
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error), life: 4000 });
             } finally {
                 this.saving = false;
             }
         },
-        // Se todos os planos do checklist estiverem concluídos, libera o objeto.
-        async verificarLiberacao() {
-            const execId = this.form.execution?.objectId;
-            if (!execId) return;
-            const pendentes = await list('ChecklistActionPlan', {
-                where: JSON.stringify({ execution: pointer('ChecklistExecution', execId), status: { $ne: 'Concluído' } }),
-                limit: 1,
-            });
-            if (!pendentes.length) {
-                await update('ChecklistExecution', execId, {
-                    status: 'Liberado após ação',
-                    dataLiberacao: toParseDate(new Date()),
+        async enviarAprovacao() {
+            if (!this.form.evidenciaDepois.length) {
+                this.$toast.add({ severity: 'warn', summary: 'Atenção', detail: 'Anexe ao menos uma foto do DEPOIS.', life: 4000 });
+                return;
+            }
+            this.saving = true;
+            try {
+                const res = await callFunction('checklistEnviarPlanoAprovacao', {
+                    planId: this.form.objectId,
+                    comentarioDepois: this.form.comentarioDepois,
+                    evidenciaDepois: this.form.evidenciaDepois,
                 });
                 this.$toast.add({
-                    severity: 'info',
-                    summary: 'Liberado',
-                    detail: `Todas as ações concluídas — ${this.form.objeto} liberado.`,
-                    life: 6000,
+                    severity: res.emailEnviado ? 'success' : 'warn',
+                    summary: 'Enviado para aprovação',
+                    detail: res.emailEnviado
+                        ? 'A Qualidade foi notificada por e-mail.'
+                        : 'Enviado, mas o e-mail não foi disparado (verifique os e-mails da Qualidade em Cadastros e o SMTP).',
+                    life: 5000,
                 });
+                this.$emit('reGet');
+                this.close();
+            } catch (error) {
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error), life: 5000 });
+            } finally {
+                this.saving = false;
+            }
+        },
+        async avaliar(aprovar) {
+            if (!aprovar && !this.motivo.trim()) {
+                this.$toast.add({ severity: 'warn', summary: 'Atenção', detail: 'Informe o motivo da reprovação.', life: 4000 });
+                return;
+            }
+            this.saving = true;
+            try {
+                const res = await callFunction('checklistAvaliarPlano', {
+                    planId: this.form.objectId,
+                    aprovar,
+                    motivo: this.motivo.trim(),
+                });
+                let detail = aprovar ? 'Plano aprovado.' : 'Plano reprovado e devolvido para tratamento.';
+                if (res.execucaoStatus === 'Aguardando passo 2') detail += ' Passo 2 liberado.';
+                if (res.execucaoStatus === 'Liberado') detail += ' Checklist liberado.';
+                this.$toast.add({ severity: aprovar ? 'success' : 'warn', summary: 'Avaliação registrada', detail, life: 5000 });
+                this.$emit('reGet');
+                this.close();
+            } catch (error) {
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error), life: 5000 });
+            } finally {
+                this.saving = false;
             }
         },
         close() {
@@ -149,26 +140,22 @@ export default {
         maximizable
         :draggable="false"
         header="Plano de ação"
-        :style="{ width: '75vw' }"
+        :style="{ width: '70vw' }"
         :breakpoints="{ '960px': '98vw' }"
     >
         <div v-if="form" class="plan">
             <div class="infoSideMap">
                 <div class="infoBlock">
-                    <span class="infoTitle">Checklist</span>
-                    <span class="infoAnswer">{{ form.checklistName }}</span>
-                </div>
-                <div class="infoBlock">
                     <span class="infoTitle">Objeto</span>
                     <span class="infoAnswer">{{ form.objeto }}</span>
                 </div>
                 <div class="infoBlock">
-                    <span class="infoTitle">Item</span>
-                    <span class="infoAnswer">{{ form.itemLabel }}</span>
+                    <span class="infoTitle">Checklist</span>
+                    <span class="infoAnswer">{{ form.checklistName }} — Passo {{ form.passo }}</span>
                 </div>
                 <div class="infoBlock">
-                    <span class="infoTitle">Resposta dada</span>
-                    <span class="infoAnswer">{{ form.respostaDada }}</span>
+                    <span class="infoTitle">Item</span>
+                    <span class="infoAnswer">{{ form.itemLabel }} ({{ form.respostaDada }})</span>
                 </div>
                 <div class="infoBlock">
                     <span class="infoTitle">Criticidade</span>
@@ -178,104 +165,103 @@ export default {
                     <span class="infoTitle">Status</span>
                     <Tag :value="form.status" :severity="statusPlanoSeverity(form.status)" />
                 </div>
-                <div class="infoBlock">
-                    <span class="infoTitle">Aberto em</span>
-                    <span class="infoAnswer">{{ formatDate(form.createdAt, true) }}</span>
-                </div>
-                <div class="infoBlock" v-if="concluido">
-                    <span class="infoTitle">Concluído</span>
-                    <span class="infoAnswer">{{ formatDate(form.dataConclusao, true) }} — {{ form.concluidoPor }}</span>
-                </div>
             </div>
 
-            <!-- 1. Identificação -->
-            <section class="card">
-                <div class="stepTitle"><span class="step">1</span> Identificação do problema</div>
-                <div class="grid2">
+            <div v-if="form.herdadoDe" class="banner warning">
+                <i class="pi pi-history"></i>
+                <div>
+                    <b>Pendência herdada:</b> a embarcação saiu com este problema em aberto (liberação do gestor)
+                    e ele passou para o checklist de {{ formatDate(form.herdadoEm, true) }}.
+                    <template v-if="form.reincidencias?.length"> Reincidiu {{ form.reincidencias.length }} vez(es) desde então.</template>
+                </div>
+            </div>
+            <div v-if="form.status === 'Reprovado'" class="banner danger">
+                <i class="pi pi-times-circle"></i>
+                <div><b>Reprovado pela Qualidade:</b> {{ form.motivoReprovacao }}</div>
+            </div>
+            <div v-if="form.status === 'Aprovado'" class="banner success">
+                <i class="pi pi-check-circle"></i>
+                <div>Aprovado por <b>{{ form.aprovadoPor }}</b> em {{ formatDate(form.aprovadoEm, true) }}</div>
+            </div>
+
+            <div class="grid2">
+                <section class="card before">
+                    <div class="stepTitle">ANTES</div>
                     <div class="field">
-                        <label>Descrição do problema *</label>
-                        <Textarea v-model="form.descricaoProblema" rows="3" autoResize :disabled="concluido" />
+                        <span class="infoTitle">Descrição do problema</span>
+                        <p class="desc">{{ form.descricaoProblema || '—' }}</p>
                     </div>
+                    <EvidenceGallery :files="form.evidenciaAntes" />
+                </section>
+
+                <section class="card after">
+                    <div class="stepTitle">DEPOIS</div>
                     <div class="field">
-                        <label>Causa raiz</label>
-                        <Textarea v-model="form.causaRaiz" rows="3" autoResize :disabled="concluido" />
+                        <span class="infoTitle">O que foi feito (opcional)</span>
+                        <Textarea v-if="editavel" v-model="form.comentarioDepois" rows="2" autoResize />
+                        <p v-else class="desc">{{ form.comentarioDepois || '—' }}</p>
                     </div>
+                    <div v-if="editavel" class="inline">
+                        <FileUpload
+                            mode="basic"
+                            :auto="true"
+                            customUpload
+                            multiple
+                            accept="image/*"
+                            :maxFileSize="15000000"
+                            chooseLabel="Foto do depois *"
+                            :disabled="uploading"
+                            @uploader="onUpload"
+                        />
+                        <i v-if="uploading" class="pi pi-spin pi-spinner"></i>
+                    </div>
+                    <EvidenceGallery :files="form.evidenciaDepois" :removable="editavel" @remove="form.evidenciaDepois.splice($event, 1)" />
+                </section>
+            </div>
+
+            <section v-if="podeAvaliar && reprovando" class="card">
+                <div class="field">
+                    <label>Motivo da reprovação *</label>
+                    <Textarea v-model="motivo" rows="2" autoResize />
                 </div>
             </section>
 
-            <!-- 2. Antes -->
-            <section class="card before">
-                <div class="stepTitle"><span class="step">2</span> Registro do ANTES</div>
-                <div class="field">
-                    <label>Como estava *</label>
-                    <Textarea v-model="form.registroAntes" rows="2" autoResize :disabled="concluido" />
-                </div>
-                <div class="uploadRow" v-if="!concluido">
-                    <FileUpload
-                        mode="basic"
-                        :auto="true"
-                        customUpload
-                        multiple
-                        accept="image/*,application/pdf"
-                        :maxFileSize="15000000"
-                        chooseLabel="Anexar evidência (antes)"
-                        :disabled="uploading.evidenciaAntes"
-                        @uploader="onUpload($event, 'evidenciaAntes')"
-                    />
-                    <i v-if="uploading.evidenciaAntes" class="pi pi-spin pi-spinner"></i>
-                </div>
-                <EvidenceGallery :files="form.evidenciaAntes" :removable="!concluido" @remove="form.evidenciaAntes.splice($event, 1)" />
-            </section>
+            <div v-if="form.status === 'Aguardando aprovação' && !podeAvaliar" class="banner warning">
+                <i class="pi pi-clock"></i>
+                <div>Aguardando aprovação da Qualidade (enviado por {{ form.enviadoPor }} em {{ formatDate(form.enviadoEm, true) }}).</div>
+            </div>
 
-            <!-- 3. Ação -->
-            <section class="card">
-                <div class="stepTitle"><span class="step">3</span> Tratamento</div>
-                <div class="field">
-                    <label>Ação tomada / proposta *</label>
-                    <Textarea v-model="form.acaoProposta" rows="3" autoResize :disabled="concluido" />
+            <details v-if="form.historico?.length" class="historico">
+                <summary>Histórico ({{ form.historico.length }})</summary>
+                <div v-for="(h, i) in form.historico" :key="i" class="histRow">
+                    <span class="hint">{{ formatDate(h.em, true) }}</span> — <b>{{ h.por }}</b>: {{ h.acao }}
                 </div>
-                <div class="grid2">
-                    <div class="field">
-                        <label>Responsável *</label>
-                        <InputText v-model="form.responsavel" :disabled="concluido" />
-                    </div>
-                    <div class="field">
-                        <label>Prazo</label>
-                        <Calendar v-model="form.prazo" dateFormat="dd/mm/yy" showIcon :disabled="concluido" />
-                    </div>
-                </div>
-            </section>
-
-            <!-- 4. Depois -->
-            <section class="card after">
-                <div class="stepTitle"><span class="step">4</span> Registro do DEPOIS</div>
-                <div class="field">
-                    <label>Como ficou *</label>
-                    <Textarea v-model="form.registroDepois" rows="2" autoResize :disabled="concluido" />
-                </div>
-                <div class="uploadRow" v-if="!concluido">
-                    <FileUpload
-                        mode="basic"
-                        :auto="true"
-                        customUpload
-                        multiple
-                        accept="image/*,application/pdf"
-                        :maxFileSize="15000000"
-                        chooseLabel="Anexar evidência (depois)"
-                        :disabled="uploading.evidenciaDepois"
-                        @uploader="onUpload($event, 'evidenciaDepois')"
-                    />
-                    <i v-if="uploading.evidenciaDepois" class="pi pi-spin pi-spinner"></i>
-                </div>
-                <EvidenceGallery :files="form.evidenciaDepois" :removable="!concluido" @remove="form.evidenciaDepois.splice($event, 1)" />
-            </section>
+            </details>
         </div>
 
         <template #footer>
             <Button label="Fechar" class="rejectButton" @click="close" />
-            <template v-if="form && !concluido">
-                <Button label="Salvar" icon="pi pi-save" class="rejectButton" :loading="saving" @click="save(false)" />
-                <Button label="Concluir ação" icon="pi pi-check" class="acceptButton" :loading="saving" @click="save(true)" />
+            <template v-if="editavel">
+                <Button label="Salvar rascunho" icon="pi pi-save" class="rejectButton" :loading="saving" @click="salvarRascunho" />
+                <Button label="Enviar para aprovação" icon="pi pi-send" class="acceptButton" :loading="saving" @click="enviarAprovacao" />
+            </template>
+            <template v-if="podeAvaliar">
+                <Button
+                    v-if="!reprovando"
+                    label="Reprovar"
+                    icon="pi pi-times"
+                    class="dangerOutline"
+                    @click="reprovando = true"
+                />
+                <Button
+                    v-else
+                    label="Confirmar reprovação"
+                    icon="pi pi-times"
+                    class="dangerButton"
+                    :loading="saving"
+                    @click="avaliar(false)"
+                />
+                <Button label="Aprovar" icon="pi pi-check" class="acceptButton" :loading="saving" @click="avaliar(true)" />
             </template>
         </template>
     </Dialog>
@@ -308,6 +294,21 @@ export default {
 .infoAnswer {
     font-weight: bolder;
 }
+.banner {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 10px 14px;
+    border-radius: 8px;
+}
+.banner.danger { background: #fef2f2; color: #991b1b; }
+.banner.success { background: #f0fdf4; color: #166534; }
+.banner.warning { background: #fffbeb; color: #92400e; }
+.grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+}
 .card {
     border: 1px solid rgb(230, 230, 230);
     border-radius: 10px;
@@ -316,43 +317,36 @@ export default {
     flex-direction: column;
     gap: 10px;
 }
-.card.before {
-    border-left: 6px solid #ef4444;
-}
-.card.after {
-    border-left: 6px solid #22c55e;
-}
+.card.before { border-top: 6px solid #ef4444; }
+.card.after { border-top: 6px solid #22c55e; }
 .stepTitle {
     font-size: large;
     font-weight: bolder;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-.step {
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    background-color: var(--secondary-color-gc);
-    color: var(--primary-color-gc);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-.grid2 {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
 }
 .field {
     display: flex;
     flex-direction: column;
     gap: 6px;
 }
-.uploadRow {
+.desc {
+    margin: 0;
+    white-space: pre-wrap;
+}
+.inline {
     display: flex;
     align-items: center;
     gap: 8px;
+}
+.historico summary {
+    cursor: pointer;
+    color: gray;
+}
+.histRow {
+    font-size: 0.85rem;
+    padding: 3px 0;
+}
+.hint {
+    color: gray;
 }
 .acceptButton {
     background-color: var(--secondary-color-gc);
@@ -364,6 +358,17 @@ export default {
     background-color: var(--white-gc);
     border: 1px solid var(--primary-color-gc);
     color: var(--primary-color-gc);
+}
+.dangerButton {
+    background-color: #dc2626;
+    border: none;
+    color: white;
+    font-weight: bold;
+}
+.dangerOutline {
+    background: #fff;
+    border: 1px solid #dc2626;
+    color: #dc2626;
 }
 @media (max-width: 800px) {
     .grid2 { grid-template-columns: 1fr; }

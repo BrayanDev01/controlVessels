@@ -1,14 +1,17 @@
 <script>
-import { create, update } from '../../services/checklistApi.js';
-import { CRITICIDADES, TIPOS_CAMPO, tipoAvaliado, uid } from '../../utils/checklistUtils.js';
+import { apiError, create, list, update } from '../../services/checklistApi.js';
+import { CRITICIDADES, TIPOS_CAMPO, normCrit, nomeUsuario, tipoAvaliado, uid, ptCheckbox, ptSwitch } from '../../utils/checklistUtils.js';
 import SelectButton from 'primevue/selectbutton';
+import MultiSelect from 'primevue/multiselect';
+import Checkbox from 'primevue/checkbox';
+import InputSwitch from 'primevue/inputswitch';
 
 function emptyForm() {
-    return { objectId: null, name: '', objeto: '', descricao: '', limiteCritico: 0, ativo: true, items: [] };
+    return { objectId: null, name: '', objetosIds: [], descricao: '', limiteCritico: 0, ativo: true, items: [] };
 }
 
 export default {
-    components: { SelectButton },
+    components: { SelectButton, MultiSelect, Checkbox, InputSwitch },
     props: {
         visible: Boolean,
         template: { type: Object, default: null },
@@ -20,6 +23,7 @@ export default {
             form: emptyForm(),
             criticidades: CRITICIDADES,
             tiposCampo: TIPOS_CAMPO,
+            objetosOptions: [],
             saving: false,
         };
     },
@@ -31,18 +35,23 @@ export default {
         },
     },
     watch: {
-        visible(v) {
+        async visible(v) {
             if (!v) return;
+            this.getObjetos();
             if (this.template) {
                 const t = JSON.parse(JSON.stringify(this.template));
                 this.form = {
                     objectId: t.objectId,
                     name: t.name || '',
-                    objeto: t.objeto || '',
+                    objetosIds: (t.objetos || []).map((o) => o.objectId),
                     descricao: t.descricao || '',
                     limiteCritico: t.limiteCritico || 0,
                     ativo: t.ativo !== false,
-                    items: (t.items || []).map((i) => ({ ...this.novoItem(i.tipo), ...i })),
+                    items: (t.items || []).map((i) => ({
+                        ...this.novoItem(i.tipo),
+                        ...i,
+                        criticidade: i.criticidade ? normCrit(i.criticidade) : 'baixa',
+                    })),
                 };
             } else {
                 this.form = emptyForm();
@@ -50,14 +59,24 @@ export default {
         },
     },
     methods: {
+        ptCheckbox,
+        ptSwitch,
         isAvaliado: tipoAvaliado,
+        async getObjetos() {
+            try {
+                this.objetosOptions = await list('ChecklistObjeto', { where: JSON.stringify({ ativo: { $ne: false } }), order: 'nome' });
+            } catch (error) {
+                console.log(error);
+            }
+        },
         novoItem(tipo = 'conformidade') {
             return {
                 id: uid(),
                 label: '',
                 tipo,
-                criticidade: 'leve',
+                criticidade: 'baixa',
                 obrigatorio: true,
+                dispensaFotoSeConforme: false,
                 ajuda: '',
                 opcoes: tipo === 'select'
                     ? [{ label: 'OK', naoConforme: false }, { label: 'Com defeito', naoConforme: true }]
@@ -92,7 +111,7 @@ export default {
         },
         validate() {
             if (!this.form.name.trim()) return 'Informe o nome do checklist.';
-            if (!this.form.objeto.trim()) return 'Informe o objeto / equipamento (ex.: Empurrador 01).';
+            if (!this.form.objetosIds.length) return 'Selecione em quais embarcações/objetos o checklist pode ser usado.';
             if (!this.form.items.length) return 'Adicione pelo menos um item.';
             for (const [idx, item] of this.form.items.entries()) {
                 const n = idx + 1;
@@ -116,6 +135,7 @@ export default {
                 tipo: item.tipo,
                 criticidade: tipoAvaliado(item.tipo) ? item.criticidade : null,
                 obrigatorio: !!item.obrigatorio,
+                dispensaFotoSeConforme: tipoAvaliado(item.tipo) ? !!item.dispensaFotoSeConforme : false,
                 ajuda: (item.ajuda || '').trim(),
             };
             if (item.tipo === 'select') {
@@ -137,9 +157,12 @@ export default {
                 return;
             }
             this.saving = true;
+            const objetos = this.objetosOptions
+                .filter((o) => this.form.objetosIds.includes(o.objectId))
+                .map((o) => ({ objectId: o.objectId, nome: o.nome }));
             const body = {
                 name: this.form.name.trim(),
-                objeto: this.form.objeto.trim(),
+                objetos,
                 descricao: this.form.descricao.trim(),
                 limiteCritico: this.form.limiteCritico || 0,
                 ativo: this.form.ativo,
@@ -151,7 +174,7 @@ export default {
                 } else {
                     await create('ChecklistTemplate', {
                         ...body,
-                        createdBy: this.userInfos?.name || this.userInfos?.username || '',
+                        createdBy: nomeUsuario(this.userInfos),
                     });
                 }
                 this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: 'Checklist salvo', life: 3000 });
@@ -159,7 +182,7 @@ export default {
                 this.close();
             } catch (error) {
                 console.log(error);
-                this.$toast.add({ severity: 'error', summary: 'Erro', detail: error?.response?.data?.error || 'Erro ao salvar checklist', life: 4000 });
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error, 'Erro ao salvar checklist'), life: 4000 });
             } finally {
                 this.saving = false;
             }
@@ -192,15 +215,24 @@ export default {
                         <InputText v-model="form.name" placeholder="Ex.: Checklist de saída" />
                     </div>
                     <div class="field">
-                        <label>Objeto / Equipamento *</label>
-                        <InputText v-model="form.objeto" placeholder="Ex.: Empurrador 01" />
+                        <label>Embarcações / Objetos *</label>
+                        <MultiSelect
+                            v-model="form.objetosIds"
+                            :options="objetosOptions"
+                            optionLabel="nome"
+                            optionValue="objectId"
+                            display="chip"
+                            filter
+                            placeholder="Onde este checklist pode ser usado"
+                            emptyMessage="Cadastre na aba Cadastros"
+                        />
                     </div>
                     <div class="field">
                         <label>Limite de pontuação crítica</label>
                         <InputNumber v-model="form.limiteCritico" :min="0" showButtons />
                         <small class="hint">
                             0 = desativado. Se a soma dos pesos das não conformidades atingir esse valor, o
-                            checklist fica <b>Crítico</b> mesmo sem item crítico. (Máximo possível: {{ pontuacaoMaxima }})
+                            checklist fica <b>Crítico</b> mesmo sem item ALTA. (Máximo possível: {{ pontuacaoMaxima }})
                         </small>
                     </div>
                 </div>
@@ -209,7 +241,7 @@ export default {
                     <Textarea v-model="form.descricao" rows="2" autoResize />
                 </div>
                 <div class="inline">
-                    <InputSwitch v-model="form.ativo" inputId="tplAtivo" />
+                    <InputSwitch v-model="form.ativo" inputId="tplAtivo" :binary="true" />
                     <label for="tplAtivo">Checklist ativo (disponível para a operação)</label>
                 </div>
             </section>
@@ -221,7 +253,7 @@ export default {
                     <div class="legend">
                         <span>Pesos:</span>
                         <Tag v-for="c in criticidades" :key="c.value" :severity="c.severity" :value="`${c.label} = ${c.peso}`" />
-                        <span class="hint">Qualquer item <b>Crítico</b> não conforme bloqueia a saída.</span>
+                        <span class="hint">Qualquer item <b>ALTA</b> não conforme bloqueia.</span>
                     </div>
                 </div>
 
@@ -268,8 +300,17 @@ export default {
                         <div v-else class="hint"><i class="pi pi-info-circle"></i> Campo informativo — não entra na pontuação.</div>
 
                         <div class="inline">
-                            <Checkbox v-model="item.obrigatorio" :binary="true" :inputId="'obr' + item.id" />
+                            <Checkbox v-model="item.obrigatorio" :binary="true" :inputId="'obr' + item.id" :pt="ptCheckbox(item.obrigatorio)" />
                             <label :for="'obr' + item.id">Obrigatório</label>
+                        </div>
+                        <div class="inline" v-if="isAvaliado(item.tipo)">
+                            <Checkbox
+                                v-model="item.dispensaFotoSeConforme"
+                                :binary="true"
+                                :inputId="'df' + item.id"
+                                :pt="ptCheckbox(item.dispensaFotoSeConforme)"
+                            />
+                            <label :for="'df' + item.id">Não exigir foto quando a resposta for positiva</label>
                         </div>
                     </div>
 
@@ -278,7 +319,7 @@ export default {
                         <label>Opções — marque as que representam <b>não conformidade</b></label>
                         <div v-for="(op, j) in item.opcoes" :key="j" class="optionRow">
                             <InputText v-model="op.label" placeholder="Opção" class="grow" />
-                            <Checkbox v-model="op.naoConforme" :binary="true" :inputId="'nc' + item.id + j" />
+                            <Checkbox v-model="op.naoConforme" :binary="true" :inputId="'nc' + item.id + j" :pt="ptCheckbox(op.naoConforme)" />
                             <label :for="'nc' + item.id + j" :class="{ ncLabel: op.naoConforme }">Não conforme</label>
                             <Button icon="pi pi-times" text rounded severity="danger" :disabled="item.opcoes.length <= 2" @click="item.opcoes.splice(j, 1)" />
                         </div>
@@ -401,9 +442,9 @@ export default {
     flex-direction: column;
     gap: 10px;
 }
-.crit-leve { border-left-color: #3b82f6; }
-.crit-moderado { border-left-color: #f59e0b; }
-.crit-critico { border-left-color: #ef4444; }
+.crit-baixa { border-left-color: #3b82f6; }
+.crit-media { border-left-color: #f59e0b; }
+.crit-alta { border-left-color: #ef4444; }
 .crit-info { border-left-color: #9ca3af; }
 .itemTop {
     display: flex;

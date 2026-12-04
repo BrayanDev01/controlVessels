@@ -4,12 +4,18 @@ import ChecklistTemplateBuilder from '../components/checklistComponents/Checklis
 import ChecklistFill from '../components/checklistComponents/ChecklistFill.vue';
 import ChecklistView from '../components/checklistComponents/ChecklistView.vue';
 import ActionPlanModal from '../components/checklistComponents/ActionPlanModal.vue';
+import LiberacaoPendenciaDialog from '../components/checklistComponents/LiberacaoPendenciaDialog.vue';
+import CadastrosChecklist from '../components/checklistComponents/CadastrosChecklist.vue';
 import { FilterMatchMode } from 'primevue/api';
 import SelectButton from 'primevue/selectbutton';
-import { count, list, pointer, remove, update } from '../services/checklistApi.js';
+import { apiError, callFunction, count, get, list, pointer, remove, update } from '../services/checklistApi.js';
 import {
+    STATUS_EXEC,
+    STATUS_PLANO,
     criticidadeInfo,
     formatDate,
+    isBloqueado,
+    isQualidade,
     resultadoSeverity,
     statusPlanoSeverity,
     statusSeverity,
@@ -23,6 +29,8 @@ export default {
         ChecklistFill,
         ChecklistView,
         ActionPlanModal,
+        LiberacaoPendenciaDialog,
+        CadastrosChecklist,
         SelectButton,
     },
     data() {
@@ -38,7 +46,7 @@ export default {
             loadingPlans: true,
 
             filtroPlano: 'Pendentes',
-            opcoesFiltroPlano: ['Pendentes', 'Concluídos', 'Todos'],
+            opcoesFiltroPlano: ['Pendentes', 'Aguardando aprovação', 'Aprovados', 'Todos'],
 
             filtersTemplates: { global: { value: null, matchMode: FilterMatchMode.CONTAINS } },
             filtersExecutions: { global: { value: null, matchMode: FilterMatchMode.CONTAINS } },
@@ -47,34 +55,45 @@ export default {
             showBuilder: false,
             templateForEdit: null,
             showFill: false,
-            templateForFill: null,
+            fillPasso: 1,
+            fillTemplate: null,
+            fillExecution: null,
             showView: false,
             executionForView: null,
             showActionPlan: false,
             planForEdit: null,
+            showLiberacao: false,
+            liberacaoMode: 'solicitar',
+            liberacaoExecution: null,
         };
     },
     computed: {
         canManage() {
-            const d = this.userInfos?.department;
-            return d === 'Qualidade' || d === 'ADMINISTRACAO';
+            return isQualidade(this.userInfos);
         },
         templatesVisiveis() {
             return this.canManage ? this.templates : this.templates.filter((t) => t.ativo !== false);
         },
         planosFiltrados() {
-            if (this.filtroPlano === 'Pendentes') return this.actionPlans.filter((p) => p.status !== 'Concluído');
-            if (this.filtroPlano === 'Concluídos') return this.actionPlans.filter((p) => p.status === 'Concluído');
-            return this.actionPlans;
+            switch (this.filtroPlano) {
+                case 'Pendentes':
+                    return this.actionPlans.filter((p) => p.status !== STATUS_PLANO.APROVADO);
+                case 'Aguardando aprovação':
+                    return this.actionPlans.filter((p) => p.status === STATUS_PLANO.AGUARDANDO);
+                case 'Aprovados':
+                    return this.actionPlans.filter((p) => p.status === STATUS_PLANO.APROVADO);
+                default:
+                    return this.actionPlans;
+            }
         },
-        totalPendentes() {
-            return this.actionPlans.filter((p) => p.status !== 'Concluído').length;
-        },
-        totalBloqueados() {
-            return this.executions.filter((e) => e.status === 'Bloqueado').length;
-        },
-        totalAtivos() {
-            return this.templates.filter((t) => t.ativo !== false).length;
+        kpis() {
+            return {
+                bloqueados: this.executions.filter((e) => isBloqueado(e.status)).length,
+                aguardandoP2: this.executions.filter((e) => e.status === STATUS_EXEC.AG_P2).length,
+                emTratamento: this.actionPlans.filter((p) => [STATUS_PLANO.ABERTO, STATUS_PLANO.REPROVADO].includes(p.status)).length,
+                aguardandoAprovacao: this.actionPlans.filter((p) => p.status === STATUS_PLANO.AGUARDANDO).length,
+                aguardandoGestor: this.executions.filter((e) => e.liberacaoPendencia?.status === 'Solicitada').length,
+            };
         },
     },
     methods: {
@@ -83,6 +102,7 @@ export default {
         statusSeverity,
         statusPlanoSeverity,
         criticidadeInfo,
+        isBloqueado,
 
         loadAll() {
             this.getTemplates();
@@ -92,7 +112,7 @@ export default {
         async getTemplates() {
             this.loadingTemplates = true;
             try {
-                this.templates = await list('ChecklistTemplate', { order: 'objeto,name' });
+                this.templates = await list('ChecklistTemplate', { order: 'name' });
             } catch (error) {
                 console.log(error);
             } finally {
@@ -102,7 +122,11 @@ export default {
         async getExecutions() {
             this.loadingExecutions = true;
             try {
-                this.executions = await list('ChecklistExecution', { order: '-dataExecucao' });
+                this.executions = await list('ChecklistExecution', { order: '-updatedAt' });
+                // mantém o detalhe aberto atualizado
+                if (this.executionForView) {
+                    this.executionForView = this.executions.find((e) => e.objectId === this.executionForView.objectId) || this.executionForView;
+                }
             } catch (error) {
                 console.log(error);
             } finally {
@@ -119,6 +143,10 @@ export default {
                 this.loadingPlans = false;
             }
         },
+        reloadExecAndPlans() {
+            this.getExecutions();
+            this.getActionPlans();
+        },
 
         // ---------- Modelos ----------
         newTemplate() {
@@ -134,8 +162,7 @@ export default {
                 await update('ChecklistTemplate', t.objectId, { ativo: t.ativo === false });
                 this.getTemplates();
             } catch (error) {
-                console.log(error);
-                this.$toast.add({ severity: 'error', summary: 'Erro', detail: 'Erro ao atualizar', life: 3000 });
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error), life: 3000 });
             }
         },
         async deleteTemplate(t) {
@@ -155,45 +182,75 @@ export default {
                 this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: 'Checklist excluído', life: 3000 });
                 this.getTemplates();
             } catch (error) {
-                console.log(error);
-                this.$toast.add({ severity: 'error', summary: 'Erro', detail: 'Erro ao excluir checklist', life: 3000 });
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error), life: 3000 });
             }
         },
-        startChecklist(t) {
-            this.templateForFill = t;
-            this.showFill = true;
+        qtdAlta(t) {
+            return (t.items || []).filter((i) => tipoAvaliado(i.tipo) && criticidadeInfo(i.criticidade).value === 'alta').length;
         },
-        qtdItens(t) {
-            return t.items?.length || 0;
-        },
-        qtdCriticos(t) {
-            return (t.items || []).filter((i) => tipoAvaliado(i.tipo) && i.criticidade === 'critico').length;
+        nomesObjetos(t) {
+            if (t.objetos?.length) return t.objetos.map((o) => o.nome);
+            return t.objeto ? [t.objeto] : [];
         },
 
-        // ---------- Realizados ----------
+        // ---------- Realizar passos ----------
+        iniciarPasso1(t) {
+            if (!t.objetos?.length) {
+                this.$toast.add({ severity: 'warn', summary: 'Atenção', detail: 'Edite o checklist e selecione as embarcações/objetos.', life: 4500 });
+                return;
+            }
+            this.fillPasso = 1;
+            this.fillTemplate = t;
+            this.fillExecution = null;
+            this.showFill = true;
+        },
+        iniciarPasso2(e) {
+            this.fillPasso = 2;
+            this.fillTemplate = this.templates.find((t) => t.objectId === e.template?.objectId) || null;
+            this.fillExecution = e;
+            this.showView = false;
+            this.showFill = true;
+        },
+        async onPassoSaved(res) {
+            await Promise.all([this.getExecutions(), this.getActionPlans()]);
+            this.activeTab = 1;
+            const exec = this.executions.find((e) => e.objectId === res.executionId);
+            if (exec) this.openExecution(exec);
+        },
+
+        // ---------- Detalhe / planos / liberação ----------
         openExecution(e) {
             this.executionForView = e.data ?? e;
             this.showView = true;
         },
-        onChecklistSaved(av) {
-            this.getExecutions();
-            this.getActionPlans();
-            this.activeTab = av.status === 'Bloqueado' ? 2 : 1;
-        },
-
-        // ---------- Planos de ação ----------
         openPlan(e) {
             this.planForEdit = e.data ?? e;
             this.showView = false;
             this.showActionPlan = true;
         },
+        abrirLiberacao(execution, mode) {
+            this.liberacaoExecution = execution;
+            this.liberacaoMode = mode;
+            this.showView = false;
+            this.showLiberacao = true;
+        },
+        passo2Label(e) {
+            if (e.passo2) return e.passo2.resultado;
+            if (e.status === STATUS_EXEC.AG_P2) return 'Disponível';
+            if (e.status === STATUS_EXEC.LIB_PEND) return 'Não realizado';
+            return 'Bloqueado';
+        },
+        passo2Severity(e) {
+            if (e.passo2) return resultadoSeverity(e.passo2.resultado);
+            return e.status === STATUS_EXEC.AG_P2 ? 'warning' : 'secondary';
+        },
+
         // ---------- Exclusões ----------
         async deleteExecution(e) {
             const planos = this.actionPlans.filter((p) => p.execution?.objectId === e.objectId);
             const aviso = planos.length ? `\n\nOs ${planos.length} plano(s) de ação vinculado(s) também serão excluídos.` : '';
-            if (!window.confirm(`Excluir o checklist "${e.templateName}" de ${e.objeto} (${formatDate(e.dataExecucao, true)})?${aviso}`)) return;
+            if (!window.confirm(`Excluir o checklist "${e.templateName}" de ${e.objeto}?${aviso}`)) return;
             try {
-                // busca no servidor para não deixar plano órfão caso a lista local esteja desatualizada
                 const vinculados = await list('ChecklistActionPlan', {
                     where: JSON.stringify({ execution: pointer('ChecklistExecution', e.objectId) }),
                     keys: 'objectId',
@@ -201,51 +258,47 @@ export default {
                 await Promise.all(vinculados.map((p) => remove('ChecklistActionPlan', p.objectId)));
                 await remove('ChecklistExecution', e.objectId);
                 this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: 'Checklist realizado excluído', life: 3000 });
-                this.reloadPlans();
+                this.reloadExecAndPlans();
             } catch (error) {
-                console.log(error);
-                this.$toast.add({ severity: 'error', summary: 'Erro', detail: 'Erro ao excluir checklist realizado', life: 3000 });
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error), life: 3000 });
             }
         },
         async deletePlan(p) {
             if (!window.confirm(`Excluir o plano de ação do item "${p.itemLabel}" (${p.objeto})?`)) return;
             try {
                 await remove('ChecklistActionPlan', p.objectId);
-                // se não sobrou nenhum plano pendente, o checklist bloqueado é liberado
-                const execId = p.execution?.objectId;
-                if (execId) {
-                    const pendentes = await count('ChecklistActionPlan', {
-                        execution: pointer('ChecklistExecution', execId),
-                        status: { $ne: 'Concluído' },
-                    });
-                    const exec = this.executions.find((e) => e.objectId === execId);
-                    if (pendentes === 0 && exec?.status === 'Bloqueado') {
-                        await update('ChecklistExecution', execId, {
-                            status: 'Liberado após ação',
-                            dataLiberacao: { __type: 'Date', iso: new Date().toISOString() },
-                        });
-                    }
+                if (p.execution?.objectId) {
+                    await callFunction('checklistRecalcularStatus', { executionId: p.execution.objectId });
                 }
                 this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: 'Plano de ação excluído', life: 3000 });
-                this.reloadPlans();
+                this.reloadExecAndPlans();
             } catch (error) {
-                console.log(error);
-                this.$toast.add({ severity: 'error', summary: 'Erro', detail: 'Erro ao excluir plano de ação', life: 3000 });
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error), life: 3000 });
             }
         },
-        reloadPlans() {
-            this.getActionPlans();
-            this.getExecutions();
-        },
-        atrasado(p) {
-            if (!p.prazo || p.status === 'Concluído') return false;
-            const prazo = new Date(p.prazo.iso ?? p.prazo);
-            prazo.setHours(23, 59, 59);
-            return prazo < new Date();
+
+        // ---------- Links dos e-mails: /checklists?execucao=ID ou ?plano=ID ----------
+        async abrirPorLink() {
+            const { execucao, plano } = this.$route?.query || {};
+            try {
+                if (execucao) {
+                    const e = await get('ChecklistExecution', execucao);
+                    this.activeTab = 1;
+                    if (e.liberacaoPendencia?.status === 'Solicitada') this.abrirLiberacao(e, 'assinar');
+                    else this.openExecution(e);
+                } else if (plano) {
+                    const p = await get('ChecklistActionPlan', plano);
+                    this.activeTab = 2;
+                    this.openPlan(p);
+                }
+            } catch (error) {
+                console.log(error);
+            }
         },
     },
     mounted() {
         this.loadAll();
+        this.abrirPorLink();
         document.title = 'Checklists | Controle de Embarcação';
     },
 };
@@ -258,21 +311,25 @@ export default {
         <div class="dataCentral">
             <!-- Indicadores -->
             <div class="kpis">
-                <div class="kpi">
-                    <span class="infoTitle">Checklists ativos</span>
-                    <span class="kpiValue">{{ totalAtivos }}</span>
+                <div class="kpi" :class="{ alert: kpis.bloqueados }">
+                    <span class="infoTitle">Bloqueados</span>
+                    <span class="kpiValue">{{ kpis.bloqueados }}</span>
                 </div>
-                <div class="kpi">
-                    <span class="infoTitle">Checklists realizados</span>
-                    <span class="kpiValue">{{ executions.length }}</span>
+                <div class="kpi" :class="{ warn: kpis.aguardandoP2 }">
+                    <span class="infoTitle">Aguardando passo 2</span>
+                    <span class="kpiValue">{{ kpis.aguardandoP2 }}</span>
                 </div>
-                <div class="kpi" :class="{ alert: totalBloqueados }">
-                    <span class="infoTitle">Bloqueados (não podem sair)</span>
-                    <span class="kpiValue">{{ totalBloqueados }}</span>
+                <div class="kpi" :class="{ alert: kpis.emTratamento }">
+                    <span class="infoTitle">Planos em tratamento</span>
+                    <span class="kpiValue">{{ kpis.emTratamento }}</span>
                 </div>
-                <div class="kpi" :class="{ alert: totalPendentes }">
-                    <span class="infoTitle">Planos de ação pendentes</span>
-                    <span class="kpiValue">{{ totalPendentes }}</span>
+                <div class="kpi" :class="{ warn: kpis.aguardandoAprovacao }">
+                    <span class="infoTitle">Aguardando Qualidade</span>
+                    <span class="kpiValue">{{ kpis.aguardandoAprovacao }}</span>
+                </div>
+                <div class="kpi" :class="{ warn: kpis.aguardandoGestor }">
+                    <span class="infoTitle">Aguardando gestor</span>
+                    <span class="kpiValue">{{ kpis.aguardandoGestor }}</span>
                 </div>
             </div>
 
@@ -282,6 +339,12 @@ export default {
                     icon="pi pi-plus"
                     label="Criar Checklist"
                     @click="newTemplate"
+                ></Button>
+                <Button
+                    style="background-color: var(--white-gc); color: var(--primary-color-gc); font-weight: bold; border: none;"
+                    icon="pi pi-box"
+                    label="Embarcações e Localidades"
+                    @click="$router.push('/checklists/cadastros')"
                 ></Button>
             </div>
 
@@ -297,7 +360,7 @@ export default {
                         :loading="loadingTemplates"
                         dataKey="objectId"
                         v-model:filters="filtersTemplates"
-                        :globalFilterFields="['name', 'objeto', 'descricao']"
+                        :globalFilterFields="['name', 'descricao']"
                         scrollable
                         scrollHeight="600px"
                         removableSort
@@ -318,19 +381,23 @@ export default {
                             <div class="loadingBox"><span class="loader"></span></div>
                         </template>
 
-                        <Column field="objeto" header="Objeto / Equipamento" sortable></Column>
                         <Column field="name" header="Checklist" sortable></Column>
-                        <Column header="Itens" style="width: 80px">
-                            <template #body="{ data }">{{ qtdItens(data) }}</template>
-                        </Column>
-                        <Column header="Itens críticos" style="width: 120px">
+                        <Column header="Embarcações / Objetos">
                             <template #body="{ data }">
-                                <Tag v-if="qtdCriticos(data)" severity="danger" :value="qtdCriticos(data)" />
-                                <span v-else>0</span>
+                                <div class="tags">
+                                    <Tag v-for="n in nomesObjetos(data)" :key="n" :value="n" severity="info" />
+                                    <span v-if="!nomesObjetos(data).length" class="hint">Nenhum</span>
+                                </div>
                             </template>
                         </Column>
-                        <Column field="limiteCritico" header="Limite crítico" style="width: 120px">
-                            <template #body="{ data }">{{ data.limiteCritico || '—' }}</template>
+                        <Column header="Itens" style="width: 80px">
+                            <template #body="{ data }">{{ data.items?.length || 0 }}</template>
+                        </Column>
+                        <Column header="Itens ALTA" style="width: 110px">
+                            <template #body="{ data }">
+                                <Tag v-if="qtdAlta(data)" severity="danger" :value="qtdAlta(data)" />
+                                <span v-else>0</span>
+                            </template>
                         </Column>
                         <Column header="Situação" v-if="canManage" style="width: 110px">
                             <template #body="{ data }">
@@ -343,19 +410,14 @@ export default {
                                     <Button
                                         v-if="data.ativo !== false"
                                         icon="pi pi-play"
-                                        label="Realizar"
+                                        label="Iniciar passo 1"
                                         size="small"
                                         style="background-color: var(--secondary-color-gc); color: var(--primary-color-gc); border: none; font-weight: bold;"
-                                        @click="startChecklist(data)"
+                                        @click="iniciarPasso1(data)"
                                     />
                                     <template v-if="canManage">
                                         <Button icon="pi pi-pencil" rounded text @click="editTemplate(data)" />
-                                        <Button
-                                            :icon="data.ativo === false ? 'pi pi-eye' : 'pi pi-eye-slash'"
-                                            rounded
-                                            text
-                                            @click="toggleAtivo(data)"
-                                        />
+                                        <Button :icon="data.ativo === false ? 'pi pi-eye' : 'pi pi-eye-slash'" rounded text @click="toggleAtivo(data)" />
                                         <Button icon="pi pi-trash" rounded text severity="danger" @click="deleteTemplate(data)" />
                                     </template>
                                 </div>
@@ -375,7 +437,7 @@ export default {
                         :loading="loadingExecutions"
                         dataKey="objectId"
                         v-model:filters="filtersExecutions"
-                        :globalFilterFields="['templateName', 'objeto', 'executadoPor', 'resultado', 'status']"
+                        :globalFilterFields="['templateName', 'objeto', 'status', 'passo1.executadoPor', 'passo1.localidade']"
                         scrollable
                         scrollHeight="600px"
                         removableSort
@@ -398,36 +460,43 @@ export default {
                             <div class="loadingBox"><span class="loader"></span></div>
                         </template>
 
-                        <Column field="dataExecucao.iso" header="Data" sortable style="width: 150px">
-                            <template #body="{ data }">{{ formatDate(data.dataExecucao, true) }}</template>
+                        <Column field="dataChegada.iso" header="Chegada" sortable style="width: 140px">
+                            <template #body="{ data }">{{ formatDate(data.dataChegada, true) }}</template>
                         </Column>
                         <Column field="objeto" header="Objeto" sortable></Column>
                         <Column field="templateName" header="Checklist" sortable></Column>
-                        <Column field="executadoPor" header="Executado por" sortable></Column>
-                        <Column field="pontuacao" header="Pontuação" sortable style="width: 110px"></Column>
-                        <Column header="Não conformidades">
+                        <Column field="passo1.localidade" header="Localidade"></Column>
+                        <Column header="Passo 1">
                             <template #body="{ data }">
-                                <div class="tags">
-                                    <Tag v-if="data.ncPorCriticidade?.leve" severity="info" :value="`L ${data.ncPorCriticidade.leve}`" />
-                                    <Tag v-if="data.ncPorCriticidade?.moderado" severity="warning" :value="`M ${data.ncPorCriticidade.moderado}`" />
-                                    <Tag v-if="data.ncPorCriticidade?.critico" severity="danger" :value="`C ${data.ncPorCriticidade.critico}`" />
-                                    <span v-if="!data.totalNaoConformes">—</span>
-                                </div>
+                                <Tag v-if="data.passo1" :value="data.passo1.resultado" :severity="resultadoSeverity(data.passo1.resultado)" />
                             </template>
                         </Column>
-                        <Column field="resultado" header="Resultado" sortable>
+                        <Column header="Passo 2">
                             <template #body="{ data }">
-                                <Tag :value="data.resultado" :severity="resultadoSeverity(data.resultado)" />
+                                <Tag :value="passo2Label(data)" :severity="passo2Severity(data)" />
                             </template>
                         </Column>
                         <Column field="status" header="Status" sortable>
                             <template #body="{ data }">
-                                <Tag :value="data.status" :severity="statusSeverity(data.status)" />
+                                <div class="tags">
+                                    <Tag :value="data.status" :severity="statusSeverity(data.status)" />
+                                    <Tag v-if="data.liberacaoPendencia?.status === 'Solicitada'" value="Aguardando gestor" severity="warning" />
+                                </div>
                             </template>
                         </Column>
-                        <Column header="Ações" v-if="canManage" style="width: 80px">
+                        <Column header="Ações" style="width: 170px">
                             <template #body="{ data }">
-                                <Button icon="pi pi-trash" rounded text severity="danger" @click.stop="deleteExecution(data)" />
+                                <div class="actions">
+                                    <Button
+                                        v-if="data.status === 'Aguardando passo 2'"
+                                        label="Passo 2"
+                                        icon="pi pi-play"
+                                        size="small"
+                                        style="background-color: var(--secondary-color-gc); color: var(--primary-color-gc); border: none; font-weight: bold;"
+                                        @click.stop="iniciarPasso2(data)"
+                                    />
+                                    <Button v-if="canManage" icon="pi pi-trash" rounded text severity="danger" @click.stop="deleteExecution(data)" />
+                                </div>
                             </template>
                         </Column>
                     </DataTable>
@@ -438,14 +507,14 @@ export default {
                     <template #header>
                         <i class="pi pi-exclamation-triangle tabIcon"></i>
                         <span>Planos de Ação</span>
-                        <Tag v-if="totalPendentes" severity="danger" :value="totalPendentes" style="margin-left: 8px" />
+                        <Tag v-if="kpis.emTratamento + kpis.aguardandoAprovacao" severity="danger" :value="kpis.emTratamento + kpis.aguardandoAprovacao" style="margin-left: 8px" />
                     </template>
                     <DataTable
                         :value="planosFiltrados"
                         :loading="loadingPlans"
                         dataKey="objectId"
                         v-model:filters="filtersPlans"
-                        :globalFilterFields="['checklistName', 'objeto', 'itemLabel', 'responsavel', 'status', 'descricaoProblema']"
+                        :globalFilterFields="['checklistName', 'objeto', 'itemLabel', 'status', 'descricaoProblema']"
                         scrollable
                         scrollHeight="600px"
                         removableSort
@@ -474,26 +543,16 @@ export default {
                         </Column>
                         <Column field="objeto" header="Objeto" sortable></Column>
                         <Column field="checklistName" header="Checklist" sortable></Column>
+                        <Column field="passo" header="Passo" sortable style="width: 90px"></Column>
                         <Column field="itemLabel" header="Item"></Column>
                         <Column field="criticidade" header="Criticidade" sortable>
                             <template #body="{ data }">
                                 <Tag :value="criticidadeInfo(data.criticidade).label" :severity="criticidadeInfo(data.criticidade).severity" />
                             </template>
                         </Column>
-                        <Column field="responsavel" header="Responsável">
-                            <template #body="{ data }">{{ data.responsavel || '—' }}</template>
-                        </Column>
-                        <Column field="prazo.iso" header="Prazo" sortable>
+                        <Column header="Fotos">
                             <template #body="{ data }">
-                                <span :class="{ late: atrasado(data) }">{{ formatDate(data.prazo) }}</span>
-                                <Tag v-if="atrasado(data)" severity="danger" value="Atrasado" style="margin-left: 6px" />
-                            </template>
-                        </Column>
-                        <Column header="Evidências">
-                            <template #body="{ data }">
-                                <span class="hint">
-                                    Antes: {{ data.evidenciaAntes?.length || 0 }} · Depois: {{ data.evidenciaDepois?.length || 0 }}
-                                </span>
+                                <span class="hint">Antes: {{ data.evidenciaAntes?.length || 0 }} · Depois: {{ data.evidenciaDepois?.length || 0 }}</span>
                             </template>
                         </Column>
                         <Column field="status" header="Status" sortable>
@@ -508,29 +567,41 @@ export default {
                         </Column>
                     </DataTable>
                 </TabPanel>
+
+                <!-- ================= ABA 4: CADASTROS ================= -->
+                <TabPanel v-if="canManage">
+                    <template #header>
+                        <i class="pi pi-envelope tabIcon"></i>
+                        <span>E-mails</span>
+                    </template>
+                    <CadastrosChecklist />
+                </TabPanel>
             </TabView>
         </div>
 
-        <ChecklistTemplateBuilder
-            v-model:visible="showBuilder"
-            :template="templateForEdit"
-            @reGet="getTemplates()"
-        ></ChecklistTemplateBuilder>
+        <ChecklistTemplateBuilder v-model:visible="showBuilder" :template="templateForEdit" @reGet="getTemplates()" />
         <ChecklistFill
             v-model:visible="showFill"
-            :template="templateForFill"
-            @saved="onChecklistSaved"
-        ></ChecklistFill>
+            :passo="fillPasso"
+            :template="fillTemplate"
+            :execution="fillExecution"
+            @saved="onPassoSaved"
+        />
         <ChecklistView
             v-model:visible="showView"
             :execution="executionForView"
             @openPlan="openPlan"
-        ></ChecklistView>
-        <ActionPlanModal
-            v-model:visible="showActionPlan"
-            :plan="planForEdit"
-            @reGet="reloadPlans()"
-        ></ActionPlanModal>
+            @realizarPasso2="iniciarPasso2"
+            @solicitarLiberacao="abrirLiberacao($event, 'solicitar')"
+            @assinarLiberacao="abrirLiberacao($event, 'assinar')"
+        />
+        <ActionPlanModal v-model:visible="showActionPlan" :plan="planForEdit" @reGet="reloadExecAndPlans()" />
+        <LiberacaoPendenciaDialog
+            v-model:visible="showLiberacao"
+            :execution="liberacaoExecution"
+            :mode="liberacaoMode"
+            @reGet="reloadExecAndPlans()"
+        />
     </div>
 </template>
 
@@ -552,8 +623,9 @@ export default {
 }
 .kpis {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     gap: 16px;
+    margin-bottom: 20px;
 }
 .kpi {
     background: var(--white-gc, #fff);
@@ -565,12 +637,10 @@ export default {
     box-shadow: 10px 10px 16px -9px rgba(0, 0, 0, 0.41);
     border-left: 6px solid var(--secondary-color-gc);
 }
-.kpi.alert {
-    border-left-color: #ef4444;
-}
-.kpi.alert .kpiValue {
-    color: #dc2626;
-}
+.kpi.alert { border-left-color: #ef4444; }
+.kpi.alert .kpiValue { color: #dc2626; }
+.kpi.warn { border-left-color: #f59e0b; }
+.kpi.warn .kpiValue { color: #b45309; }
 .kpiValue {
     font-weight: bolder;
     font-size: 1.8rem;
@@ -582,12 +652,8 @@ export default {
     width: 100%;
     display: flex;
     justify-content: center;
-    margin: 20px 0;
+    margin: 0 0 20px;
     gap: 10px;
-}
-.kpis + .buttonsRow,
-.kpis {
-    margin-bottom: 20px;
 }
 .tabIcon {
     margin-right: 8px;
@@ -619,14 +685,11 @@ export default {
 .tags {
     display: flex;
     gap: 4px;
+    flex-wrap: wrap;
 }
 .hint {
     color: gray;
     font-size: 0.85rem;
-}
-.late {
-    color: #dc2626;
-    font-weight: bold;
 }
 :deep(.clickableRow) {
     cursor: pointer;
@@ -656,7 +719,10 @@ export default {
     0% { width: 14px; height: 14px; }
     100% { width: 84px; height: 84px; }
 }
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
+    .kpis { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 700px) {
     .kpis { grid-template-columns: repeat(2, 1fr); }
 }
 </style>

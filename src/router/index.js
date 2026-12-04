@@ -80,6 +80,11 @@ const routes = [
         name: 'checklists',
         component: () => import('../views/Checklists.vue'),
     },
+    {
+        path: '/checklists/cadastros',
+        name: 'checklistCadastros',
+        component: () => import('../views/ChecklistCadastros.vue'),
+    },
 ]
 
 const router = createRouter({

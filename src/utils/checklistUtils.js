@@ -1,12 +1,16 @@
 // Regras de pontuação e helpers do módulo de Checklist.
-// ATENÇÃO: a mesma lógica existe no Cloud Code (back4app/cloud/checklist.js).
-// Se mudar os pesos aqui, mude lá também.
+// ATENÇÃO: a mesma lógica existe no Cloud Code (back4app/cloud/checklist.js),
+// que é a fonte da verdade. Aqui é usada só para a prévia ao vivo na tela.
 
 export const CRITICIDADES = [
-    { label: 'Leve', value: 'leve', peso: 1, severity: 'info' },
-    { label: 'Moderado', value: 'moderado', peso: 3, severity: 'warning' },
-    { label: 'Crítico', value: 'critico', peso: 10, severity: 'danger' },
+    { label: 'BAIXA', value: 'baixa', peso: 1, severity: 'info' },
+    { label: 'MÉDIA', value: 'media', peso: 3, severity: 'warning' },
+    { label: 'ALTA', value: 'alta', peso: 10, severity: 'danger' },
 ];
+
+// checklists criados na versão anterior usavam leve/moderado/critico
+const LEGADO = { leve: 'baixa', moderado: 'media', critico: 'alta' };
+export const normCrit = (c) => LEGADO[c] || c;
 
 export const TIPOS_CAMPO = [
     { label: 'Conforme / Não conforme', value: 'conformidade', icon: 'pi pi-check-square', avaliado: true },
@@ -15,7 +19,7 @@ export const TIPOS_CAMPO = [
     { label: 'Texto curto', value: 'texto', icon: 'pi pi-pencil', avaliado: false },
     { label: 'Texto longo', value: 'textarea', icon: 'pi pi-align-left', avaliado: false },
     { label: 'Data', value: 'data', icon: 'pi pi-calendar', avaliado: false },
-    { label: 'Foto / Arquivo', value: 'foto', icon: 'pi pi-camera', avaliado: false },
+    { label: 'Somente foto', value: 'foto', icon: 'pi pi-camera', avaliado: false },
 ];
 
 export const OPCOES_CONFORMIDADE = [
@@ -24,18 +28,35 @@ export const OPCOES_CONFORMIDADE = [
     { label: 'N/A', value: 'na' },
 ];
 
-export const STATUS_PLANO = ['Aberto', 'Em andamento', 'Concluído'];
+export const STATUS_EXEC = {
+    P1_BLOQ: 'Passo 1 bloqueado',
+    AG_P2: 'Aguardando passo 2',
+    P2_BLOQ: 'Passo 2 bloqueado',
+    LIBERADO: 'Liberado',
+    LIB_PEND: 'Liberado com pendência',
+};
 
+export const STATUS_PLANO = {
+    ABERTO: 'Aberto',
+    AGUARDANDO: 'Aguardando aprovação',
+    REPROVADO: 'Reprovado',
+    APROVADO: 'Aprovado',
+};
+
+export const TIPOS_OBJETO = ['Empurrador', 'Balsa', 'Barcaça', 'Outros'];
+
+export const isBloqueado = (status) => status === STATUS_EXEC.P1_BLOQ || status === STATUS_EXEC.P2_BLOQ;
 export const tipoAvaliado = (tipo) => !!TIPOS_CAMPO.find((t) => t.value === tipo)?.avaliado;
 export const tipoLabel = (tipo) => TIPOS_CAMPO.find((t) => t.value === tipo)?.label ?? tipo;
-export const criticidadeInfo = (v) => CRITICIDADES.find((c) => c.value === v) || { label: '-', value: null, peso: 0, severity: 'info' };
+export const criticidadeInfo = (v) =>
+    CRITICIDADES.find((c) => c.value === normCrit(v)) || { label: '-', value: null, peso: 0, severity: 'info' };
 
 export function uid() {
     if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
     return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function vazio(v) {
+export function vazio(v) {
     return v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
 }
 
@@ -54,43 +75,35 @@ export function isNaoConforme(item, valor) {
             return false;
         }
         default:
-            return false; // texto, data, foto: informativos
+            return false;
     }
 }
 
 /**
- * Calcula pontuação e resultado.
- * - Qualquer item CRÍTICO não conforme => Crítico (Bloqueado)
- * - Pontuação >= limiteCritico do modelo (se > 0) => Crítico (Bloqueado)
+ * - Qualquer item ALTA não conforme => Crítico (bloqueia)
+ * - Pontuação >= limiteCritico do modelo (se > 0) => Crítico (bloqueia)
  * - Alguma NC sem bloquear => Liberado com ressalvas
  */
 export function avaliarChecklist(respostas, limiteCritico = 0) {
-    const ncPorCriticidade = { leve: 0, moderado: 0, critico: 0 };
+    const ncPorCriticidade = { baixa: 0, media: 0, alta: 0 };
     let pontuacao = 0;
 
     respostas.forEach((r) => {
-        if (r.naoConforme && ncPorCriticidade[r.criticidade] !== undefined) {
-            ncPorCriticidade[r.criticidade]++;
-            pontuacao += criticidadeInfo(r.criticidade).peso;
+        const c = normCrit(r.criticidade);
+        if (r.naoConforme && ncPorCriticidade[c] !== undefined) {
+            ncPorCriticidade[c]++;
+            pontuacao += criticidadeInfo(c).peso;
         }
     });
 
-    const totalNaoConformes = ncPorCriticidade.leve + ncPorCriticidade.moderado + ncPorCriticidade.critico;
-    const bloqueado = ncPorCriticidade.critico > 0 || (limiteCritico > 0 && pontuacao >= limiteCritico);
+    const totalNaoConformes = ncPorCriticidade.baixa + ncPorCriticidade.media + ncPorCriticidade.alta;
+    const bloqueado = ncPorCriticidade.alta > 0 || (limiteCritico > 0 && pontuacao >= limiteCritico);
 
     let resultado = 'Liberado';
     if (bloqueado) resultado = 'Crítico';
     else if (totalNaoConformes > 0) resultado = 'Liberado com ressalvas';
 
-    return { pontuacao, ncPorCriticidade, totalNaoConformes, resultado, status: bloqueado ? 'Bloqueado' : 'Liberado' };
-}
-
-/** Itens que viram plano de ação quando o checklist é Crítico. */
-export function itensParaPlanoDeAcao(respostas) {
-    const ncs = respostas.filter((r) => r.naoConforme);
-    const graves = ncs.filter((r) => r.criticidade === 'critico' || r.criticidade === 'moderado');
-    // se bloqueou só por soma de itens leves, todos viram plano
-    return graves.length ? graves : ncs;
+    return { pontuacao, ncPorCriticidade, totalNaoConformes, resultado, bloqueado };
 }
 
 export function formatDate(value, withTime = false) {
@@ -107,17 +120,13 @@ export function toParseDate(d) {
     return { __type: 'Date', iso: new Date(d).toISOString() };
 }
 
-export function fromParseDate(d) {
-    if (!d) return null;
-    return new Date(d.iso ?? d);
-}
-
 export function valorLegivel(r) {
+    if (!r) return '-';
     const v = r.valor;
+    if (r.tipo === 'foto') return `${(r.evidencias || []).length} foto(s)`;
     if (vazio(v)) return '-';
     if (r.tipo === 'conformidade') return OPCOES_CONFORMIDADE.find((o) => o.value === v)?.label ?? v;
     if (r.tipo === 'data') return formatDate(v);
-    if (r.tipo === 'foto') return `${v.length} arquivo(s)`;
     if (r.tipo === 'numero' && r.unidade) return `${v} ${r.unidade}`;
     return String(v);
 }
@@ -127,9 +136,63 @@ export function resultadoSeverity(resultado) {
 }
 
 export function statusSeverity(status) {
-    return { 'Liberado': 'success', 'Bloqueado': 'danger', 'Liberado após ação': 'info' }[status] || 'info';
+    return {
+        [STATUS_EXEC.P1_BLOQ]: 'danger',
+        [STATUS_EXEC.P2_BLOQ]: 'danger',
+        [STATUS_EXEC.AG_P2]: 'warning',
+        [STATUS_EXEC.LIBERADO]: 'success',
+        [STATUS_EXEC.LIB_PEND]: 'info',
+    }[status] || 'info';
 }
 
 export function statusPlanoSeverity(status) {
-    return { 'Aberto': 'danger', 'Em andamento': 'warning', 'Concluído': 'success' }[status] || 'info';
+    return {
+        [STATUS_PLANO.ABERTO]: 'danger',
+        [STATUS_PLANO.AGUARDANDO]: 'warning',
+        [STATUS_PLANO.REPROVADO]: 'danger',
+        [STATUS_PLANO.APROVADO]: 'success',
+    }[status] || 'info';
+}
+
+export function isQualidade(user) {
+    const d = user?.department;
+    return d === 'Qualidade' || d === 'ADMINISTRACAO';
+}
+
+export function nomeUsuario(user) {
+    return user?.fullName || user?.name || user?.username || '';
+}
+
+// ---- Estilo inline (pt) para Checkbox / InputSwitch ----
+// O tema customizado não pinta o estado marcado no PrimeVue 3.51, então a cor vai via :pt
+const COR_MARCADO = '#3B82F6';
+const COR_BORDA = '#CBD5E1';
+
+export function ptCheckbox(marcado) {
+    return {
+        box: {
+            style: marcado
+                ? `background:${COR_MARCADO}; border-color:${COR_MARCADO}`
+                : `background:#fff; border-color:${COR_BORDA}`,
+        },
+        icon: { style: 'color:white' },
+    };
+}
+
+export function ptSwitch(ligado) {
+    return {
+        slider: { style: `background:${ligado ? COR_MARCADO : COR_BORDA}` },
+    };
+}
+
+/** Resposta "positiva": item avaliado, preenchido e conforme (N/A não conta como positiva). */
+export function respostaPositiva(item, valor) {
+    if (!tipoAvaliado(item.tipo) || vazio(valor)) return false;
+    if (item.tipo === 'conformidade') return valor === 'conforme';
+    return !isNaoConforme(item, valor);
+}
+
+/** A foto é obrigatória, salvo quando o item dispensa foto em resposta positiva. */
+export function fotoObrigatoria(item, valor) {
+    return !(item.dispensaFotoSeConforme && respostaPositiva(item, valor));
 }

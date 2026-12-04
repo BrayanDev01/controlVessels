@@ -2,6 +2,11 @@ import axios from 'axios';
 
 const BASE = import.meta.env.VITE_URL_API;
 
+function sessionHeader() {
+    const user = JSON.parse(localStorage.getItem('loggedUser') || 'null');
+    return user?.sessionToken ? { 'X-Parse-Session-Token': user.sessionToken } : {};
+}
+
 function headers(extra = {}) {
     return {
         'X-Parse-REST-API-Key': `${import.meta.env.VITE_XPARSE_REST_API_KEY}`,
@@ -35,7 +40,7 @@ export async function get(className, id, params = {}) {
 
 export async function create(className, body) {
     const { data } = await axios.post(`${BASE}classes/${className}`, body, { headers: headers() });
-    return data; // { objectId, createdAt }
+    return data;
 }
 
 export async function update(className, id, body) {
@@ -48,22 +53,29 @@ export async function remove(className, id) {
     return data;
 }
 
-/**
- * Envia um arquivo para o Parse Files do Back4app.
- * Usa o sessionToken do usuário logado porque, por padrão, o Parse Server
- * só permite upload de arquivos para usuários autenticados.
- */
+/** Chama uma Cloud Function do Back4app com a sessão do usuário logado. */
+export async function callFunction(name, params = {}) {
+    const { data } = await axios.post(`${BASE}functions/${name}`, params, {
+        headers: headers({ 'Content-Type': 'application/json', ...sessionHeader() }),
+    });
+    return data.result;
+}
+
+/** Mensagem de erro legível vinda do Parse/axios. */
+export function apiError(error, fallback = 'Erro inesperado') {
+    const code = error?.response?.data?.code;
+    if (code === 209) return 'Sua sessão expirou. Saia e faça login novamente.';
+    return error?.response?.data?.error || error?.message || fallback;
+}
+
+/** Envia um arquivo para o Parse Files do Back4app. */
 export async function uploadFile(file) {
-    const user = JSON.parse(localStorage.getItem('loggedUser') || 'null');
     const safeName = file.name
         .normalize('NFD').replace(/[̀-ͯ]/g, '')
         .replace(/[^a-zA-Z0-9._-]/g, '_');
 
     const { data } = await axios.post(`${BASE}files/${Date.now()}_${safeName}`, file, {
-        headers: headers({
-            'Content-Type': file.type || 'application/octet-stream',
-            ...(user?.sessionToken ? { 'X-Parse-Session-Token': user.sessionToken } : {}),
-        }),
+        headers: headers({ 'Content-Type': file.type || 'application/octet-stream', ...sessionHeader() }),
     });
 
     return { name: file.name, url: data.url, type: file.type || '', uploadedAt: new Date().toISOString() };

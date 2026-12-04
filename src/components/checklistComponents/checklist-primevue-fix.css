@@ -1,0 +1,52 @@
+/*
+ * Correção visual do Checkbox / InputSwitch / SelectButton.
+ * O PrimeVue 3.51 marca o estado "marcado" com .p-highlight no elemento raiz,
+ * mas o tema customizado (src/assets/theme.css) é de uma versão antiga e só
+ * conhece as classes antigas (.p-checkbox-box.p-highlight / .p-inputswitch-checked).
+ * Importado no main.js, vale para o app inteiro.
+ */
+
+/* Checkbox */
+.p-checkbox .p-checkbox-box {
+    border: 2px solid #9ca3af;
+    background: #fff;
+}
+.p-checkbox.p-highlight .p-checkbox-box,
+.p-checkbox .p-checkbox-box.p-highlight {
+    background: var(--secondary-color-gc);
+    border-color: var(--secondary-color-gc);
+}
+.p-checkbox .p-checkbox-box .p-checkbox-icon {
+    color: #fff;
+}
+.p-checkbox.p-disabled {
+    opacity: 0.6;
+}
+
+/* InputSwitch */
+.p-inputswitch .p-inputswitch-slider {
+    background: #cbd5e1;
+}
+.p-inputswitch .p-inputswitch-slider:before {
+    background: #fff;
+}
+.p-inputswitch.p-highlight .p-inputswitch-slider,
+.p-inputswitch.p-inputswitch-checked .p-inputswitch-slider {
+    background: var(--secondary-color-gc);
+}
+.p-inputswitch.p-highlight .p-inputswitch-slider:before {
+    transform: translateX(1.25rem);
+}
+
+/* SelectButton (Conforme / Não conforme / N/A, criticidade) */
+.p-selectbutton .p-button {
+    background: #fff !important;
+    color: #374151 !important;
+    border: 1px solid #d1d5db !important;
+}
+.p-selectbutton .p-button.p-highlight {
+    background: var(--secondary-color-gc) !important;
+    border-color: var(--secondary-color-gc) !important;
+    color: #fff !important;
+    font-weight: bold;
+}
