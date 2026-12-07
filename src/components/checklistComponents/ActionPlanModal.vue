@@ -2,7 +2,10 @@
 import { apiError, callFunction, update, uploadFile } from '../../services/checklistApi.js';
 import {
     STATUS_PLANO,
+    bloqueiaCriticidade,
     criticidadeInfo,
+    planoLabel,
+    prazoInfo,
     formatDate,
     isQualidade,
     statusPlanoSeverity,
@@ -44,7 +47,10 @@ export default {
         },
     },
     methods: {
+        bloqueiaCriticidade,
         criticidadeInfo,
+        planoLabel,
+        prazoInfo,
         formatDate,
         statusPlanoSeverity,
         async onUpload(event) {
@@ -139,7 +145,7 @@ export default {
         modal
         maximizable
         :draggable="false"
-        header="Plano de ação"
+        :header="form ? `Plano de ação ${planoLabel(form)}` : 'Plano de ação'"
         :style="{ width: '70vw' }"
         :breakpoints="{ '960px': '98vw' }"
     >
@@ -167,11 +173,23 @@ export default {
                 </div>
             </div>
 
+            <!-- Prazo: BAIXA não bloqueia, mas tem 120 dias para ser resolvido -->
+            <div v-if="prazoInfo(form)" class="banner" :class="prazoInfo(form).severity === 'danger' ? 'danger' : prazoInfo(form).severity === 'success' ? 'success' : 'warning'">
+                <i class="pi" :class="bloqueiaCriticidade(form.criticidade) ? 'pi-ban' : 'pi-clock'"></i>
+                <div v-if="bloqueiaCriticidade(form.criticidade)">
+                    <b>Bloqueia a embarcação</b> (criticidade {{ criticidadeInfo(form.criticidade).label }}) até a Qualidade aprovar.
+                </div>
+                <div v-else>
+                    <b>Prazo para resolver: {{ formatDate(form.prazo) }}</b> — {{ prazoInfo(form).texto }}.
+                    Criticidade BAIXA: não bloqueia a embarcação.
+                </div>
+            </div>
+
             <div v-if="form.herdadoDe" class="banner warning">
                 <i class="pi pi-history"></i>
                 <div>
-                    <b>Pendência herdada:</b> a embarcação saiu com este problema em aberto (liberação do gestor)
-                    e ele passou para o checklist de {{ formatDate(form.herdadoEm, true) }}.
+                    <b>Plano de um checklist anterior:</b> o problema continuava em aberto e o plano foi vinculado
+                    ao checklist de {{ formatDate(form.herdadoEm, true) }}, sem abrir plano novo.
                     <template v-if="form.reincidencias?.length"> Reincidiu {{ form.reincidencias.length }} vez(es) desde então.</template>
                 </div>
             </div>

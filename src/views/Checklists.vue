@@ -13,6 +13,9 @@ import {
     STATUS_EXEC,
     STATUS_PLANO,
     criticidadeInfo,
+    isLiberadoGestor,
+    planoLabel,
+    prazoInfo,
     formatDate,
     isBloqueado,
     isQualidade,
@@ -93,10 +96,13 @@ export default {
                 emTratamento: this.actionPlans.filter((p) => [STATUS_PLANO.ABERTO, STATUS_PLANO.REPROVADO].includes(p.status)).length,
                 aguardandoAprovacao: this.actionPlans.filter((p) => p.status === STATUS_PLANO.AGUARDANDO).length,
                 aguardandoGestor: this.executions.filter((e) => e.liberacaoPendencia?.status === 'Solicitada').length,
+                prazosVencidos: this.actionPlans.filter((p) => prazoInfo(p)?.vencido).length,
             };
         },
     },
     methods: {
+        planoLabel,
+        prazoInfo,
         formatDate,
         resultadoSeverity,
         statusSeverity,
@@ -241,7 +247,7 @@ export default {
         passo2Label(e) {
             if (e.passo2) return e.passo2.resultado;
             if (e.status === STATUS_EXEC.AG_P2) return 'Disponível';
-            if (e.status === STATUS_EXEC.LIB_PEND) return 'Não realizado';
+            if (isLiberadoGestor(e.status)) return 'Não realizado';
             return 'Bloqueado';
         },
         passo2Severity(e) {
@@ -330,6 +336,10 @@ export default {
                 <div class="kpi" :class="{ warn: kpis.aguardandoAprovacao }">
                     <span class="infoTitle">Aguardando Qualidade</span>
                     <span class="kpiValue">{{ kpis.aguardandoAprovacao }}</span>
+                </div>
+                <div class="kpi" :class="{ alert: kpis.prazosVencidos }">
+                    <span class="infoTitle">Planos com prazo vencido</span>
+                    <span class="kpiValue">{{ kpis.prazosVencidos }}</span>
                 </div>
                 <div class="kpi" :class="{ warn: kpis.aguardandoGestor }">
                     <span class="infoTitle">Aguardando gestor</span>
@@ -518,7 +528,7 @@ export default {
                         :loading="loadingPlans"
                         dataKey="objectId"
                         v-model:filters="filtersPlans"
-                        :globalFilterFields="['checklistName', 'objeto', 'itemLabel', 'status', 'descricaoProblema']"
+                        :globalFilterFields="['numericId', 'checklistName', 'objeto', 'itemLabel', 'status', 'descricaoProblema']"
                         scrollable
                         scrollHeight="600px"
                         removableSort
@@ -542,6 +552,9 @@ export default {
                             <div class="loadingBox"><span class="loader"></span></div>
                         </template>
 
+                        <Column field="numericId" header="Nº" sortable style="width: 90px">
+                            <template #body="{ data }"><b>{{ planoLabel(data) }}</b></template>
+                        </Column>
                         <Column field="createdAt" header="Aberto em" sortable style="width: 120px">
                             <template #body="{ data }">{{ formatDate(data.createdAt) }}</template>
                         </Column>
@@ -552,6 +565,11 @@ export default {
                         <Column field="criticidade" header="Criticidade" sortable>
                             <template #body="{ data }">
                                 <Tag :value="criticidadeInfo(data.criticidade).label" :severity="criticidadeInfo(data.criticidade).severity" />
+                            </template>
+                        </Column>
+                        <Column field="prazo.iso" header="Prazo" sortable>
+                            <template #body="{ data }">
+                                <Tag v-if="prazoInfo(data)" :value="prazoInfo(data).texto" :severity="prazoInfo(data).severity" icon="pi pi-clock" />
                             </template>
                         </Column>
                         <Column header="Fotos">
@@ -627,7 +645,7 @@ export default {
 }
 .kpis {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: 16px;
     margin-bottom: 20px;
 }

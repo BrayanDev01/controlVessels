@@ -1,6 +1,7 @@
 <script>
-import { apiError, create, list, update } from '../../services/checklistApi.js';
+import { apiError, create, list, update, uploadFile } from '../../services/checklistApi.js';
 import { CRITICIDADES, TIPOS_CAMPO, normCrit, nomeUsuario, tipoAvaliado, uid, ptCheckbox, ptSwitch } from '../../utils/checklistUtils.js';
+import EvidenceGallery from './EvidenceGallery.vue';
 import SelectButton from 'primevue/selectbutton';
 import MultiSelect from 'primevue/multiselect';
 import Checkbox from 'primevue/checkbox';
@@ -13,7 +14,7 @@ function emptyForm() {
 }
 
 export default {
-    components: { SelectButton, MultiSelect, Checkbox, InputSwitch },
+    components: { SelectButton, MultiSelect, Checkbox, InputSwitch, EvidenceGallery },
     props: {
         visible: Boolean,
         template: { type: Object, default: null },
@@ -26,6 +27,7 @@ export default {
             criticidades: CRITICIDADES,
             tiposCampo: TIPOS_CAMPO,
             objetosOptions: [],
+            uploadingRef: {},
             snapshot: '',
             saving: false,
         };
@@ -86,6 +88,7 @@ export default {
                 obrigatorio: true,
                 dispensaFotoSeConforme: false,
                 ajuda: '',
+                fotoReferencia: [],
                 opcoes: tipo === 'select'
                     ? [{ label: 'OK', naoConforme: false }, { label: 'Com defeito', naoConforme: true }]
                     : [],
@@ -93,6 +96,18 @@ export default {
                 max: null,
                 unidade: '',
             };
+        },
+        async onUploadReferencia(event, item) {
+            this.uploadingRef = { ...this.uploadingRef, [item.id]: true };
+            try {
+                if (!item.fotoReferencia) item.fotoReferencia = [];
+                for (const file of event.files) item.fotoReferencia.push(await uploadFile(file));
+            } catch (error) {
+                console.log(error);
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error, 'Falha ao enviar foto'), life: 4000 });
+            } finally {
+                this.uploadingRef = { ...this.uploadingRef, [item.id]: false };
+            }
         },
         addItem(tipo) {
             this.form.items.push(this.novoItem(tipo));
@@ -144,6 +159,7 @@ export default {
                 criticidade: tipoAvaliado(item.tipo) ? item.criticidade : null,
                 obrigatorio: !!item.obrigatorio,
                 dispensaFotoSeConforme: tipoAvaliado(item.tipo) ? !!item.dispensaFotoSeConforme : false,
+                fotoReferencia: item.fotoReferencia || [],
                 ajuda: (item.ajuda || '').trim(),
             };
             if (item.tipo === 'select') {
@@ -172,7 +188,6 @@ export default {
                 name: this.form.name.trim(),
                 objetos,
                 descricao: this.form.descricao.trim(),
-                limiteCritico: this.form.limiteCritico || 0,
                 ativo: this.form.ativo,
                 items: this.form.items.map(this.limparItem),
             };
@@ -235,7 +250,7 @@ export default {
             <!-- Informações gerais -->
             <section class="card">
                 <div class="titleForm">Informações gerais</div>
-                <div class="grid3">
+                <div class="grid2">
                     <div class="field">
                         <label>Nome do checklist *</label>
                         <InputText v-model="form.name" placeholder="Ex.: Checklist de saída" />
@@ -250,16 +265,8 @@ export default {
                             display="chip"
                             filter
                             placeholder="Onde este checklist pode ser usado"
-                            emptyMessage="Cadastre na aba Cadastros"
+                            emptyMessage="Cadastre em Embarcações e Localidades"
                         />
-                    </div>
-                    <div class="field">
-                        <label>Limite de pontuação crítica</label>
-                        <InputNumber v-model="form.limiteCritico" :min="0" showButtons />
-                        <small class="hint">
-                            0 = desativado. Se a soma dos pesos das não conformidades atingir esse valor, o
-                            checklist fica <b>Crítico</b> mesmo sem item ALTA. (Máximo possível: {{ pontuacaoMaxima }})
-                        </small>
                     </div>
                 </div>
                 <div class="field">
@@ -277,9 +284,9 @@ export default {
                 <div class="sectionHeader">
                     <div class="titleForm">Itens do checklist ({{ form.items.length }})</div>
                     <div class="legend">
-                        <span>Pesos:</span>
-                        <Tag v-for="c in criticidades" :key="c.value" :severity="c.severity" :value="`${c.label} = ${c.peso}`" />
-                        <span class="hint">Qualquer item <b>ALTA</b> não conforme bloqueia.</span>
+                        <Tag severity="danger" value="ALTA bloqueia" />
+                        <Tag severity="warning" value="MÉDIA bloqueia" />
+                        <Tag severity="info" value="BAIXA: plano com prazo de 120 dias" />
                     </div>
                 </div>
 
@@ -370,12 +377,36 @@ export default {
                     </div>
 
                     <div v-if="item.tipo === 'conformidade'" class="subConfig">
-                        <span class="hint">O operador escolhe entre <b>Conforme</b>, <b>Não conforme</b> e <b>N/A</b>. "Não conforme" pontua.</span>
+                        <span class="hint">O operador escolhe entre <b>Conforme</b>, <b>Não conforme</b> e <b>N/A</b>. "Não conforme" abre plano de ação; "N/A" exige justificativa.</span>
                     </div>
 
                     <div class="field">
                         <label>Instrução para o operador (opcional)</label>
                         <InputText v-model="item.ajuda" placeholder="Ex.: verificar visualmente o nível no visor" />
+                    </div>
+
+                    <div class="field">
+                        <label>Foto de referência (opcional) — mostrada ao executor como exemplo</label>
+                        <div class="inline">
+                            <FileUpload
+                                mode="basic"
+                                :auto="true"
+                                customUpload
+                                multiple
+                                accept="image/*"
+                                :maxFileSize="15000000"
+                                chooseLabel="Adicionar foto de referência"
+                                :disabled="uploadingRef[item.id]"
+                                @uploader="onUploadReferencia($event, item)"
+                            />
+                            <i v-if="uploadingRef[item.id]" class="pi pi-spin pi-spinner"></i>
+                        </div>
+                        <EvidenceGallery
+                            v-if="item.fotoReferencia?.length"
+                            :files="item.fotoReferencia"
+                            removable
+                            @remove="item.fotoReferencia.splice($event, 1)"
+                        />
                     </div>
                 </div>
 
@@ -419,6 +450,11 @@ export default {
 .titleForm {
     font-size: large;
     font-weight: bolder;
+}
+.grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
 }
 .grid3 {
     display: grid;
@@ -543,7 +579,7 @@ export default {
     color: var(--primary-color-gc);
 }
 @media (max-width: 800px) {
-    .grid3 { grid-template-columns: 1fr; }
+    .grid3, .grid2 { grid-template-columns: 1fr; }
     .itemTop { flex-wrap: wrap; }
     .tipoDropdown { width: 100%; }
 }

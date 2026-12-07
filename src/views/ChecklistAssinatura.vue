@@ -165,7 +165,7 @@ export default {
                 <div v-if="lp?.status === 'Assinada'" class="banner success">
                     <i class="pi pi-check-circle"></i>
                     <div>
-                        <b>Liberação assinada</b> por {{ lp.assinadoPor }} em {{ formatDate(lp.assinadoEm, true) }}.
+                        <b>Liberado pelo Gestor</b> — assinado por {{ lp.assinadoPor }} em {{ formatDate(lp.assinadoEm, true) }}.
                         A embarcação está liberada para sair com as pendências acima.
                     </div>
                 </div>

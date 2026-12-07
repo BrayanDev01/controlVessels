@@ -2,16 +2,19 @@
 import { apiError, callFunction, list, uploadFile } from '../../services/checklistApi.js';
 import {
     OPCOES_CONFORMIDADE,
+    STATUS_EXEC_ABERTOS,
     avaliarChecklist,
-    STATUS_EXEC,
     criticidadeInfo,
     formatDate,
     fotoObrigatoria,
+    isNA,
     isNaoConforme,
-    statusPlanoSeverity,
     nomeUsuario,
     normCrit,
+    planoLabel,
+    prazoInfo,
     resultadoSeverity,
+    statusPlanoSeverity,
     tipoAvaliado,
     valorLegivel,
     vazio,
@@ -33,9 +36,8 @@ export default {
     data() {
         return {
             userInfos: JSON.parse(localStorage.getItem('loggedUser')),
-            executadoPor: '',
-            pendenciasHerdadas: [],
-            loadingPendencias: false,
+            planosAbertos: [], // planos não aprovados desta embarcação
+            ocupados: {}, // objetoId -> checklist em andamento
             objetoId: null,
             localidadeId: null,
             localidades: [],
@@ -52,18 +54,31 @@ export default {
             const nome = this.passo === 1 ? this.template?.name : this.execution?.templateName;
             return `${nome || 'Checklist'} — Passo ${this.passo} (${this.passo === 1 ? 'Chegada' : 'Saída'})`;
         },
-        objetosOptions() {
-            return this.template?.objetos || [];
+        /** executor = usuário logado (não editável) */
+        executadoPor() {
+            return nomeUsuario(this.userInfos);
         },
-        limiteCritico() {
-            return this.template?.limiteCritico || 0;
+        objetosOptions() {
+            return (this.template?.objetos || []).map((o) => ({
+                ...o,
+                ocupado: !!this.ocupados[o.objectId],
+                rotulo: this.ocupados[o.objectId] ? `${o.nome} — checklist em andamento` : o.nome,
+            }));
+        },
+        objetoSelecionado() {
+            if (this.passo === 2) return { objectId: this.execution?.objetoId, nome: this.execution?.objeto };
+            return this.objetosOptions.find((o) => o.objectId === this.objetoId) || null;
+        },
+        checklistEmAndamento() {
+            return this.passo === 1 && this.objetoId ? this.ocupados[this.objetoId] || null : null;
+        },
+        planoPorItem() {
+            const m = {};
+            for (const p of this.planosAbertos) if (!m[p.itemId]) m[p.itemId] = p;
+            return m;
         },
         avaliacao() {
-            const rs = this.respostas.map((r) => ({ ...r, naoConforme: isNaoConforme(r, r.valor) }));
-            return avaliarChecklist(rs, this.limiteCritico);
-        },
-        pendenciaPorItem() {
-            return Object.fromEntries(this.pendenciasHerdadas.map((p) => [p.itemId, p]));
+            return avaliarChecklist(this.respostas.map((r) => ({ ...r, naoConforme: this.isNC(r) })));
         },
         respondidos() {
             return this.respostas.filter((r) => this.itemCompleto(r)).length;
@@ -71,7 +86,7 @@ export default {
     },
     watch: {
         objetoId() {
-            if (this.visible && this.passo === 1) this.getPendenciasHerdadas();
+            if (this.visible) this.aplicarPlanosAbertos();
         },
         visible(v) {
             if (v) {
@@ -85,34 +100,43 @@ export default {
     methods: {
         isAvaliado: tipoAvaliado,
         criticidadeInfo,
+        formatDate,
+        planoLabel,
+        prazoInfo,
         resultadoSeverity,
+        statusPlanoSeverity,
         valorLegivel,
         async init() {
-            this.pendenciasHerdadas = [];
-            this.executadoPor = nomeUsuario(this.userInfos);
             this.obs = '';
+            this.planosAbertos = [];
             this.getLocalidades();
 
             let itens = [];
             if (this.passo === 1) {
                 itens = this.template?.items || [];
-                this.objetoId = this.objetosOptions.length === 1 ? this.objetosOptions[0].objectId : null;
-                this.getPendenciasHerdadas();
                 this.localidadeId = null;
                 this.respostasPasso1 = {};
+                await this.getOcupados();
+                const livres = this.objetosOptions.filter((o) => !o.ocupado);
+                this.objetoId = livres.length === 1 ? livres[0].objectId : null;
             } else {
                 const p1 = this.execution?.passo1 || {};
-                itens = (p1.respostas || []).map(({ valor, naoConforme, obs, evidencias, ...item }) => item);
+                itens = (p1.respostas || []).map(({ valor, naoConforme, obs, evidencias, planoId, planoNumero, ...item }) => item);
                 this.localidadeId = p1.localidadeId || null;
                 this.respostasPasso1 = Object.fromEntries((p1.respostas || []).map((r) => [r.id, r]));
             }
-            this.respostas = itens.map((item) => ({
+            this.respostas = itens.map((item) => this.novaResposta(item));
+            this.aplicarPlanosAbertos();
+        },
+        novaResposta(item) {
+            return {
                 ...JSON.parse(JSON.stringify(item)),
                 criticidade: item.criticidade ? normCrit(item.criticidade) : null,
                 valor: null,
                 obs: '',
                 evidencias: [],
-            }));
+                plano: null, // plano de ação já aberto para este item (resposta travada)
+            };
         },
         async getLocalidades() {
             try {
@@ -121,40 +145,77 @@ export default {
                 console.log(error);
             }
         },
-        formatDate,
-        statusPlanoSeverity,
-        isNC(r) {
-            return isNaoConforme(r, r.valor);
-        },
-        precisaFoto(r) {
-            return fotoObrigatoria(r, r.valor);
-        },
-        itemCompleto(r) {
-            const respondeu = r.tipo === 'foto' || !r.obrigatorio || !vazio(r.valor);
-            const fotoOk = !this.precisaFoto(r) || r.evidencias.length > 0;
-            return respondeu && fotoOk && (!this.isNC(r) || r.obs.trim());
-        },
-        /** Planos ainda abertos de checklists desta embarcação que foram liberados com pendência */
-        async getPendenciasHerdadas() {
-            this.pendenciasHerdadas = [];
-            const objeto = this.objetosOptions.find((o) => o.objectId === this.objetoId);
-            if (!objeto) return;
-            this.loadingPendencias = true;
+        /** embarcações deste modelo que já têm checklist em andamento */
+        async getOcupados() {
+            this.ocupados = {};
+            const objetos = this.template?.objetos || [];
+            if (!objetos.length) return;
             try {
-                const planos = await list('ChecklistActionPlan', {
+                const execs = await list('ChecklistExecution', {
                     where: JSON.stringify({
-                        status: { $ne: 'Aprovado' },
-                        $or: [{ objetoId: objeto.objectId }, { objeto: objeto.nome }],
+                        status: { $in: STATUS_EXEC_ABERTOS },
+                        $or: [{ objetoId: { $in: objetos.map((o) => o.objectId) } }, { objeto: { $in: objetos.map((o) => o.nome) } }],
                     }),
-                    include: 'execution',
-                    order: 'createdAt',
+                    keys: 'objetoId,objeto,templateName,status',
                 });
-                this.pendenciasHerdadas = planos.filter((p) => p.execution?.status === STATUS_EXEC.LIB_PEND);
+                const m = {};
+                for (const e of execs) {
+                    const o = objetos.find((x) => x.objectId === e.objetoId || x.nome === e.objeto);
+                    if (o) m[o.objectId] = e;
+                }
+                this.ocupados = m;
             } catch (error) {
                 console.log(error);
-            } finally {
-                this.loadingPendencias = false;
             }
+        },
+        /** Planos não aprovados desta embarcação: o item entra preenchido e travado, sem gerar plano novo. */
+        async aplicarPlanosAbertos() {
+            const objeto = this.objetoSelecionado;
+            this.respostas.forEach((r) => {
+                if (r.plano) Object.assign(r, { valor: null, obs: '', evidencias: [], plano: null });
+            });
+            this.planosAbertos = [];
+            const filtros = [];
+            if (objeto?.objectId) filtros.push({ objetoId: objeto.objectId });
+            if (objeto?.nome) filtros.push({ objeto: objeto.nome });
+            if (!filtros.length) return;
+            try {
+                this.planosAbertos = await list('ChecklistActionPlan', {
+                    where: JSON.stringify({ status: { $ne: 'Aprovado' }, $or: filtros }),
+                    order: 'createdAt',
+                });
+            } catch (error) {
+                console.log(error);
+            }
+            this.respostas.forEach((r) => {
+                const p = this.planoPorItem[r.id];
+                if (!p) return;
+                Object.assign(r, {
+                    plano: p,
+                    valor: p.respostaValor ?? (r.tipo === 'conformidade' ? 'nao_conforme' : null),
+                    obs: p.descricaoProblema || '',
+                    evidencias: p.evidenciaAntes || [],
+                });
+            });
+        },
+        isNC(r) {
+            return !!r.plano || isNaoConforme(r, r.valor);
+        },
+        isNA(r) {
+            return isNA(r, r.valor);
+        },
+        precisaFoto(r) {
+            return !r.plano && fotoObrigatoria(r, r.valor);
+        },
+        precisaTexto(r) {
+            return !r.plano && (this.isNC(r) || this.isNA(r));
+        },
+        itemCompleto(r) {
+            if (r.plano) return true;
+            const respondeu = r.tipo === 'foto' || !r.obrigatorio || !vazio(r.valor);
+            const fotoOk = !this.precisaFoto(r) || r.evidencias.length > 0;
+            const textoOk = !this.precisaTexto(r) || r.obs.trim();
+            return respondeu && fotoOk && !!textoOk;
         },
         faixaTexto(r) {
             const u = r.unidade ? ` ${r.unidade}` : '';
@@ -176,13 +237,15 @@ export default {
         },
         validate() {
             if (this.passo === 1 && !this.objetoId) return 'Selecione a embarcação / objeto.';
-            if (!this.executadoPor.trim()) return 'Informe quem executou o checklist.';
+            if (this.checklistEmAndamento) return `${this.objetoSelecionado.nome} já tem um checklist em andamento.`;
             if (!this.localidadeId) return 'Selecione a localidade.';
             for (const [idx, r] of this.respostas.entries()) {
+                if (r.plano) continue;
                 const n = `item ${idx + 1} ("${r.label}")`;
                 if (r.obrigatorio && r.tipo !== 'foto' && vazio(r.valor)) return `Responda o ${n}.`;
                 if (this.precisaFoto(r) && !r.evidencias.length) return `Anexe a foto do ${n}.`;
                 if (this.isNC(r) && !r.obs.trim()) return `Descreva a não conformidade do ${n}.`;
+                if (this.isNA(r) && !r.obs.trim()) return `Justifique o N/A do ${n}.`;
             }
             return null;
         },
@@ -202,41 +265,42 @@ export default {
                     objetoId: this.objetoId,
                     localidadeId: this.localidadeId,
                     localidade: localidade?.nome || '',
-                    executadoPor: this.executadoPor.trim(),
                     obs: this.obs.trim(),
-                    respostas: this.respostas.map((r) => ({
-                        id: r.id,
-                        valor: r.tipo === 'data' && r.valor ? new Date(r.valor).toISOString() : r.valor,
-                        obs: r.obs.trim(),
-                        evidencias: r.evidencias,
-                    })),
+                    respostas: this.respostas
+                        .filter((r) => !r.plano)
+                        .map((r) => ({
+                            id: r.id,
+                            valor: r.tipo === 'data' && r.valor ? new Date(r.valor).toISOString() : r.valor,
+                            obs: r.obs.trim(),
+                            evidencias: r.evidencias,
+                        })),
                 });
 
-                if (res.planos > 0 || res.transferidos > 0) {
-                    const partes = [];
-                    if (res.planos) partes.push(`${res.planos} plano(s) de ação aberto(s)`);
-                    if (res.transferidos) partes.push(`${res.transferidos} pendência(s) herdada(s) assumida(s)`);
+                const partes = [];
+                if (res.planos) partes.push(`${res.planos} plano(s) de ação aberto(s)`);
+                if (res.vinculados) partes.push(`${res.vinculados} item(ns) ligado(s) a plano já existente`);
+                const extra = partes.length ? ` — ${partes.join(', ')}` : '';
+                if (res.bloqueado) {
                     this.$toast.add({
                         severity: 'error',
                         summary: `Passo ${this.passo} bloqueado`,
-                        detail: `${partes.join(' e ')}. ${this.passo === 1 ? 'O passo 2' : 'A liberação'} depende da aprovação da Qualidade.`,
+                        detail: `Há não conformidade ALTA/MÉDIA${extra}. ${this.passo === 1 ? 'O passo 2' : 'A liberação'} depende da aprovação da Qualidade.`,
                         life: 8000,
                     });
                 } else {
-                    this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: `Passo ${this.passo} registrado — ${res.resultado}`, life: 4000 });
+                    this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: `Passo ${this.passo} registrado — ${res.resultado}${extra}`, life: 6000 });
                 }
                 this.$emit('saved', res);
                 this.close();
             } catch (error) {
                 console.log(error);
-                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error, 'Erro ao salvar checklist'), life: 5000 });
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error, 'Erro ao salvar checklist'), life: 6000 });
             } finally {
                 this.saving = false;
             }
         },
         // ---- proteção contra fechar sem querer (ESC, X, Cancelar) ----
         onKeydown(e) {
-            // ESC de um Dropdown/Calendar aberto já foi tratado pelo próprio componente
             if (e.key !== 'Escape' || !this.visible || e.defaultPrevented) return;
             e.preventDefault();
             this.pedirFechar();
@@ -246,7 +310,10 @@ export default {
             if (!this.temDados() || window.confirm(MSG_SAIR)) this.close();
         },
         temDados() {
-            return !!this.obs.trim() || this.respostas.some((r) => !vazio(r.valor) || (r.obs || '').trim() || r.evidencias.length);
+            return (
+                !!this.obs.trim() ||
+                this.respostas.some((r) => !r.plano && (!vazio(r.valor) || (r.obs || '').trim() || r.evidencias.length))
+            );
         },
         close() {
             this.$emit('update:visible', false);
@@ -278,10 +345,6 @@ export default {
                     <span class="infoAnswer">{{ respondidos }} / {{ respostas.length }}</span>
                 </div>
                 <div class="statusInfo">
-                    <span class="infoTitle">Pontuação</span>
-                    <span class="infoAnswer">{{ avaliacao.pontuacao }}</span>
-                </div>
-                <div class="statusInfo">
                     <span class="infoTitle">Não conformidades</span>
                     <div class="tags">
                         <Tag severity="info" :value="`BAIXA ${avaliacao.ncPorCriticidade.baixa}`" />
@@ -294,7 +357,10 @@ export default {
                     <Tag :value="avaliacao.resultado" :severity="resultadoSeverity(avaliacao.resultado)" />
                 </div>
                 <div v-if="avaliacao.bloqueado" class="blockMsg">
-                    <i class="pi pi-ban"></i> Será bloqueado e aberto plano de ação
+                    <i class="pi pi-ban"></i> ALTA/MÉDIA não conforme: embarcação bloqueada
+                </div>
+                <div v-else-if="avaliacao.ncPorCriticidade.baixa" class="baixaMsg">
+                    <i class="pi pi-clock"></i> BAIXA não bloqueia: plano com prazo de 120 dias
                 </div>
             </div>
 
@@ -305,15 +371,16 @@ export default {
                         v-if="passo === 1"
                         v-model="objetoId"
                         :options="objetosOptions"
-                        optionLabel="nome"
+                        optionLabel="rotulo"
                         optionValue="objectId"
+                        optionDisabled="ocupado"
                         placeholder="Selecione"
                     />
                     <InputText v-else :modelValue="execution?.objeto" disabled />
                 </div>
                 <div class="field">
-                    <label>Executado por *</label>
-                    <InputText v-model="executadoPor" />
+                    <label>Executado por</label>
+                    <InputText :modelValue="executadoPor" disabled />
                 </div>
                 <div class="field">
                     <label>Localidade *</label>
@@ -324,7 +391,7 @@ export default {
                         optionValue="objectId"
                         placeholder="Selecione"
                         filter
-                        emptyMessage="Cadastre na aba Cadastros"
+                        emptyMessage="Cadastre em Embarcações e Localidades"
                     />
                 </div>
                 <div class="field">
@@ -333,30 +400,35 @@ export default {
                 </div>
             </section>
 
-            <section v-if="passo === 1 && pendenciasHerdadas.length" class="herdadas">
+            <div v-if="checklistEmAndamento" class="banner danger">
+                <i class="pi pi-lock"></i>
+                <div>
+                    <b>{{ objetoSelecionado?.nome }} já tem um checklist em andamento</b>
+                    ("{{ checklistEmAndamento.templateName }}" — {{ checklistEmAndamento.status }}).
+                    Conclua-o antes de abrir outro.
+                </div>
+            </div>
+
+            <section v-if="planosAbertos.length" class="herdadas">
                 <div class="herdadasHead">
-                    <i class="pi pi-exclamation-triangle"></i>
+                    <i class="pi pi-history"></i>
                     <div>
-                        <b>{{ pendenciasHerdadas.length }} pendência(s) em aberto desta embarcação</b><br />
+                        <b>{{ planosAbertos.length }} plano(s) de ação em aberto desta embarcação</b><br />
                         <small>
-                            Ela saiu da última vez com liberação do gestor. Essas pendências passam para este checklist
-                            (sem abrir plano novo) e o passo 2 só libera depois que a Qualidade aprovar.
+                            Os itens abaixo já entram preenchidos com o plano existente e não abrem plano novo.
+                            ALTA/MÉDIA continuam bloqueando até a Qualidade aprovar.
                         </small>
                     </div>
                 </div>
-                <div v-for="p in pendenciasHerdadas" :key="p.objectId" class="herdadaRow">
+                <div v-for="p in planosAbertos" :key="p.objectId" class="herdadaRow">
+                    <b class="planoNum">{{ planoLabel(p) }}</b>
                     <Tag :value="criticidadeInfo(p.criticidade).label" :severity="criticidadeInfo(p.criticidade).severity" />
                     <div class="grow">
                         <b>{{ p.itemLabel }}</b> — {{ p.descricaoProblema || p.respostaDada }}
-                        <div class="hint">
-                            Aberto em {{ formatDate(p.createdAt) }}
-                            <template v-if="p.execution?.liberacaoPendencia?.gestorNome">
-                                · liberado por {{ p.execution.liberacaoPendencia.gestorNome }}
-                            </template>
-                        </div>
+                        <div class="hint">Aberto em {{ formatDate(p.createdAt) }} · {{ p.checklistName }}</div>
                     </div>
+                    <Tag v-if="prazoInfo(p)" :value="prazoInfo(p).texto" :severity="prazoInfo(p).severity" icon="pi pi-clock" />
                     <Tag :value="p.status" :severity="statusPlanoSeverity(p.status)" />
-                    <EvidenceGallery v-if="p.evidenciaAntes?.length" :files="p.evidenciaAntes.slice(0, 2)" />
                 </div>
             </section>
 
@@ -364,12 +436,11 @@ export default {
                 v-for="(r, i) in respostas"
                 :key="r.id"
                 class="itemCard"
-                :class="{ nc: isNC(r), ncAlta: isNC(r) && r.criticidade === 'alta', done: itemCompleto(r) && !isNC(r) }"
+                :class="{ nc: isNC(r), ncAlta: isNC(r) && r.criticidade === 'alta', done: itemCompleto(r) && !isNC(r), travado: r.plano }"
             >
                 <div class="itemHead">
                     <span class="itemIndex">{{ i + 1 }}</span>
-                    <strong class="grow">{{ r.label }}<span v-if="r.obrigatorio" class="req"> *</span></strong>
-                    <Tag v-if="passo === 1 && pendenciaPorItem[r.id]" value="Pendência herdada" severity="danger" icon="pi pi-history" />
+                    <strong class="grow">{{ r.label }}<span v-if="r.obrigatorio && !r.plano" class="req"> *</span></strong>
                     <Tag
                         v-if="isAvaliado(r.tipo)"
                         :value="criticidadeInfo(r.criticidade).label"
@@ -378,64 +449,88 @@ export default {
                 </div>
                 <small v-if="r.ajuda" class="hint"><i class="pi pi-info-circle"></i> {{ r.ajuda }}</small>
 
-                <div v-if="passo === 2 && respostasPasso1[r.id]" class="passo1Ref" :class="{ wasNC: respostasPasso1[r.id].naoConforme }">
-                    <i class="pi pi-history"></i>
-                    No passo 1: <b>{{ valorLegivel(respostasPasso1[r.id]) }}</b>
-                    <span v-if="respostasPasso1[r.id].naoConforme"> — {{ respostasPasso1[r.id].obs }}</span>
+                <div v-if="r.fotoReferencia?.length" class="referencia">
+                    <span class="hint"><i class="pi pi-image"></i> Foto de referência</span>
+                    <EvidenceGallery :files="r.fotoReferencia" />
                 </div>
 
-                <div class="itemInput" v-if="r.tipo !== 'foto'">
-                    <SelectButton
-                        v-if="r.tipo === 'conformidade'"
-                        v-model="r.valor"
-                        :options="opcoesConformidade"
-                        optionLabel="label"
-                        optionValue="value"
-                    />
-                    <Dropdown
-                        v-else-if="r.tipo === 'select'"
-                        v-model="r.valor"
-                        :options="r.opcoes"
-                        optionLabel="label"
-                        optionValue="label"
-                        placeholder="Selecione"
-                        showClear
-                        class="selectInput"
-                    />
-                    <div v-else-if="r.tipo === 'numero'" class="inline">
-                        <InputNumber v-model="r.valor" :maxFractionDigits="4" />
-                        <span v-if="r.unidade">{{ r.unidade }}</span>
-                        <small class="hint">{{ faixaTexto(r) }}</small>
-                    </div>
-                    <InputText v-else-if="r.tipo === 'texto'" v-model="r.valor" class="grow" />
-                    <Textarea v-else-if="r.tipo === 'textarea'" v-model="r.valor" rows="3" autoResize class="grow" />
-                    <Calendar v-else-if="r.tipo === 'data'" v-model="r.valor" dateFormat="dd/mm/yy" />
-                </div>
-
-                <div v-if="isNC(r)" class="ncBox">
-                    <label><i class="pi pi-exclamation-triangle"></i> Descreva a não conformidade <span class="req">*</span></label>
-                    <Textarea v-model="r.obs" rows="2" autoResize placeholder="O que foi encontrado?" />
-                </div>
-
-                <div class="photoBox" :class="{ missing: precisaFoto(r) && !r.evidencias.length }">
+                <!-- Item com plano de ação já aberto: entra preenchido e travado -->
+                <div v-if="r.plano" class="lockedBox">
                     <div class="inline">
-                        <FileUpload
-                            mode="basic"
-                            :auto="true"
-                            customUpload
-                            multiple
-                            accept="image/*"
-                            :maxFileSize="15000000"
-                            :chooseLabel="isNC(r) ? 'Foto da não conformidade *' : precisaFoto(r) ? 'Foto (evidência) *' : 'Foto (opcional)'"
-                            :disabled="uploading[r.id]"
-                            @uploader="onUpload($event, r)"
-                        />
-                        <i v-if="uploading[r.id]" class="pi pi-spin pi-spinner"></i>
-                        <small v-if="precisaFoto(r) && !r.evidencias.length" class="req">Foto obrigatória</small>
-                        <small v-else-if="!precisaFoto(r) && !r.evidencias.length" class="hint">Resposta positiva — foto dispensada</small>
+                        <i class="pi pi-lock"></i>
+                        <span>Plano de ação <b>{{ planoLabel(r.plano) }}</b> em aberto ({{ r.plano.status }})</span>
+                        <Tag v-if="prazoInfo(r.plano)" :value="prazoInfo(r.plano).texto" :severity="prazoInfo(r.plano).severity" />
                     </div>
-                    <EvidenceGallery v-if="r.evidencias.length" :files="r.evidencias" removable @remove="r.evidencias.splice($event, 1)" />
+                    <div>Resposta: <b>{{ r.plano.respostaDada || valorLegivel(r) }}</b> — {{ r.obs }}</div>
+                    <EvidenceGallery v-if="r.evidencias.length" :files="r.evidencias" />
+                    <small class="hint">Será tratado pelo plano existente. Não abre plano novo.</small>
                 </div>
+
+                <template v-else>
+                    <div v-if="passo === 2 && respostasPasso1[r.id]" class="passo1Ref" :class="{ wasNC: respostasPasso1[r.id].naoConforme }">
+                        <i class="pi pi-history"></i>
+                        No passo 1: <b>{{ valorLegivel(respostasPasso1[r.id]) }}</b>
+                        <span v-if="respostasPasso1[r.id].obs"> — {{ respostasPasso1[r.id].obs }}</span>
+                    </div>
+
+                    <div class="itemInput" v-if="r.tipo !== 'foto'">
+                        <SelectButton
+                            v-if="r.tipo === 'conformidade'"
+                            v-model="r.valor"
+                            :options="opcoesConformidade"
+                            optionLabel="label"
+                            optionValue="value"
+                        />
+                        <Dropdown
+                            v-else-if="r.tipo === 'select'"
+                            v-model="r.valor"
+                            :options="r.opcoes"
+                            optionLabel="label"
+                            optionValue="label"
+                            placeholder="Selecione"
+                            showClear
+                            class="selectInput"
+                        />
+                        <div v-else-if="r.tipo === 'numero'" class="inline">
+                            <InputNumber v-model="r.valor" :maxFractionDigits="4" />
+                            <span v-if="r.unidade">{{ r.unidade }}</span>
+                            <small class="hint">{{ faixaTexto(r) }}</small>
+                        </div>
+                        <InputText v-else-if="r.tipo === 'texto'" v-model="r.valor" class="grow" />
+                        <Textarea v-else-if="r.tipo === 'textarea'" v-model="r.valor" rows="3" autoResize class="grow" />
+                        <Calendar v-else-if="r.tipo === 'data'" v-model="r.valor" dateFormat="dd/mm/yy" />
+                    </div>
+
+                    <div v-if="isNC(r)" class="ncBox">
+                        <label><i class="pi pi-exclamation-triangle"></i> Descreva a não conformidade <span class="req">*</span></label>
+                        <Textarea v-model="r.obs" rows="2" autoResize placeholder="O que foi encontrado?" />
+                    </div>
+                    <div v-else-if="isNA(r)" class="ncBox">
+                        <label><i class="pi pi-info-circle"></i> Justifique o N/A <span class="req">*</span></label>
+                        <Textarea v-model="r.obs" rows="2" autoResize placeholder="Por que este item não se aplica?" />
+                    </div>
+
+                    <div class="photoBox" :class="{ missing: precisaFoto(r) && !r.evidencias.length }">
+                        <div class="inline">
+                            <FileUpload
+                                mode="basic"
+                                :auto="true"
+                                customUpload
+                                multiple
+                                accept="image/*"
+                                :maxFileSize="15000000"
+                                :chooseLabel="isNC(r) ? 'Foto da não conformidade *' : precisaFoto(r) ? 'Foto (evidência) *' : 'Foto (opcional)'"
+                                :disabled="uploading[r.id]"
+                                @uploader="onUpload($event, r)"
+                            />
+                            <i v-if="uploading[r.id]" class="pi pi-spin pi-spinner"></i>
+                            <small v-if="precisaFoto(r) && !r.evidencias.length" class="req">Foto obrigatória</small>
+                            <small v-else-if="isNA(r) && !r.evidencias.length" class="hint">N/A — foto opcional, justificativa obrigatória</small>
+                            <small v-else-if="!precisaFoto(r) && !r.evidencias.length" class="hint">Resposta positiva — foto dispensada</small>
+                        </div>
+                        <EvidenceGallery v-if="r.evidencias.length" :files="r.evidencias" removable @remove="r.evidencias.splice($event, 1)" />
+                    </div>
+                </template>
             </section>
 
             <section class="card">
@@ -449,9 +544,10 @@ export default {
         <template #footer>
             <Button label="Cancelar" class="rejectButton" @click="pedirFechar" />
             <Button
-                :label="avaliacao.bloqueado ? `Finalizar passo ${passo} (CRÍTICO)` : `Finalizar passo ${passo}`"
+                :label="avaliacao.bloqueado ? `Finalizar passo ${passo} (BLOQUEADO)` : `Finalizar passo ${passo}`"
                 :icon="avaliacao.bloqueado ? 'pi pi-ban' : 'pi pi-check'"
                 :class="avaliacao.bloqueado ? 'dangerButton' : 'acceptButton'"
+                :disabled="!!checklistEmAndamento"
                 :loading="saving"
                 @click="save"
             />
@@ -644,12 +740,52 @@ export default {
     border-radius: 8px;
     padding: 8px 10px;
 }
+.baixaMsg {
+    color: #1d4ed8;
+    font-weight: bold;
+    margin-left: auto;
+}
+.banner {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 12px 14px;
+    border-radius: 8px;
+}
+.banner.danger {
+    background: #fef2f2;
+    color: #991b1b;
+}
+.planoNum {
+    font-family: monospace;
+    font-size: 0.95rem;
+}
+.itemCard.travado {
+    background: #f9fafb;
+    border-style: dashed;
+}
+.lockedBox {
+    margin-left: 40px;
+    padding: 10px;
+    border-radius: 8px;
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.referencia {
+    margin-left: 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
 @media (max-width: 900px) {
     .grid4 { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 600px) {
     .grid4 { grid-template-columns: 1fr; }
-    .itemInput, .ncBox, .photoBox, .passo1Ref { padding-left: 0; margin-left: 0; }
+    .itemInput, .ncBox, .photoBox, .passo1Ref, .lockedBox, .referencia { padding-left: 0; margin-left: 0; }
     .selectInput { min-width: 100%; }
 }
 </style>

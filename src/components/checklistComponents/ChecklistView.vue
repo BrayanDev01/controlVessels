@@ -3,6 +3,9 @@ import { list, pointer } from '../../services/checklistApi.js';
 import {
     STATUS_EXEC,
     criticidadeInfo,
+    isLiberadoGestor,
+    planoLabel,
+    prazoInfo,
     formatDate,
     isBloqueado,
     resultadoSeverity,
@@ -57,6 +60,8 @@ export default {
     },
     methods: {
         criticidadeInfo,
+        planoLabel,
+        prazoInfo,
         formatDate,
         resultadoSeverity,
         statusSeverity,
@@ -92,7 +97,7 @@ export default {
             const s = this.execution?.status;
             if (this.execution?.passo2) return 'feito';
             if (s === STATUS_EXEC.AG_P2) return 'disponivel';
-            if (s === STATUS_EXEC.LIB_PEND) return 'dispensado';
+            if (isLiberadoGestor(s)) return 'dispensado';
             return 'bloqueado';
         },
         close() {
@@ -143,7 +148,7 @@ export default {
                         Solicitado por {{ lp.solicitadoPor }} em {{ formatDate(lp.solicitadoEm, true) }} — "{{ lp.justificativa }}"
                     </template>
                     <template v-else-if="lp.status === 'Assinada'">
-                        <b>Liberado com pendência</b> — assinado por {{ lp.assinadoPor }} em {{ formatDate(lp.assinadoEm, true) }}.<br />
+                        <b>Liberado pelo Gestor</b> — assinado por {{ lp.assinadoPor }} em {{ formatDate(lp.assinadoEm, true) }}.<br />
                         Justificativa: "{{ lp.justificativa }}" ({{ lp.pendentes }} pendência(s) no passo {{ lp.passo }})
                     </template>
                     <template v-else-if="lp.status === 'Recusada'">
@@ -165,6 +170,7 @@ export default {
                 <div class="grow">
                     <b>{{ planosTransferidos().length }} pendência(s) passaram para o checklist seguinte desta embarcação</b>
                     <div v-for="pl in planosTransferidos()" :key="pl.objectId" class="planRow" @click="$emit('openPlan', pl)">
+                        <b class="planoNum">{{ planoLabel(pl) }}</b>
                         <span class="grow">{{ pl.itemLabel }}</span>
                         <Tag :value="pl.status" :severity="statusPlanoSeverity(pl.status)" />
                         <i class="pi pi-angle-right"></i>
@@ -186,7 +192,7 @@ export default {
                             <span class="infoTitle">Executado por</span><span>{{ p.dados.executadoPor }}</span>
                             <span class="infoTitle">Localidade</span><span>{{ p.dados.localidade }}</span>
                             <span class="infoTitle">Data</span><span>{{ formatDate(p.dados.data, true) }}</span>
-                            <span class="infoTitle">Pontuação</span><span>{{ p.dados.pontuacao }}</span>
+                            <span class="infoTitle">Planos já existentes</span><span>{{ p.dados.planosVinculados || 0 }}</span>
                             <span class="infoTitle">Não conformidades</span>
                             <span class="tags">
                                 <Tag severity="info" :value="`BAIXA ${p.dados.ncPorCriticidade?.baixa || 0}`" />
@@ -200,8 +206,10 @@ export default {
                             <div class="subTitle">Planos de ação ({{ planosDoPasso(p.n).length }})</div>
                             <div v-for="pl in planosDoPasso(p.n)" :key="pl.objectId" class="planRow" @click="$emit('openPlan', pl)">
                                 <Tag :value="criticidadeInfo(pl.criticidade).label" :severity="criticidadeInfo(pl.criticidade).severity" />
+                                <b class="planoNum">{{ planoLabel(pl) }}</b>
                                 <span class="grow">{{ pl.itemLabel }}</span>
-                                <Tag v-if="pl.herdadoDe" value="Herdada" severity="danger" icon="pi pi-history" />
+                                <Tag v-if="pl.herdadoDe" value="De checklist anterior" severity="secondary" icon="pi pi-history" />
+                                <Tag v-if="prazoInfo(pl)" :value="prazoInfo(pl).texto" :severity="prazoInfo(pl).severity" icon="pi pi-clock" />
                                 <Tag :value="pl.status" :severity="statusPlanoSeverity(pl.status)" />
                                 <i class="pi pi-angle-right"></i>
                             </div>
@@ -252,6 +260,7 @@ export default {
                         <div v-for="(r, k) in [row.p1, row.p2]" :key="k" class="cmpCell" :class="{ nc: r?.naoConforme, ncAlta: r?.naoConforme && r?.criticidade === 'alta' }">
                             <template v-if="r">
                                 <strong>{{ valorLegivel(r) }}</strong>
+                                <Tag v-if="r.planoId" :value="`Plano ${planoLabel(r)}`" severity="secondary" class="smallTag" />
                                 <i v-if="r.naoConforme" class="pi pi-exclamation-triangle ncIcon"></i>
                                 <div v-if="r.obs" class="cellObs">{{ r.obs }}</div>
                                 <EvidenceGallery v-if="r.evidencias?.length" :files="r.evidencias" />
@@ -440,6 +449,9 @@ export default {
 .ncIcon {
     color: #dc2626;
     margin-left: 6px;
+}
+.planoNum {
+    font-family: monospace;
 }
 .hint {
     color: gray;

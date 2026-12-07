@@ -33,7 +33,7 @@ export const STATUS_EXEC = {
     AG_P2: 'Aguardando passo 2',
     P2_BLOQ: 'Passo 2 bloqueado',
     LIBERADO: 'Liberado',
-    LIB_PEND: 'Liberado com pendência',
+    LIB_PEND: 'Liberado pelo Gestor',
 };
 
 export const STATUS_PLANO = {
@@ -44,6 +44,15 @@ export const STATUS_PLANO = {
 };
 
 export const TIPOS_OBJETO = ['Empurrador', 'Balsa', 'Barcaça', 'Outros'];
+
+// nome antigo do status, ainda presente em registros feitos antes da mudança
+export const STATUS_LIB_PEND_LEGADO = 'Liberado com pendência';
+export const isLiberadoGestor = (status) => status === STATUS_EXEC.LIB_PEND || status === STATUS_LIB_PEND_LEGADO;
+export const STATUS_EXEC_ABERTOS = [STATUS_EXEC.P1_BLOQ, STATUS_EXEC.AG_P2, STATUS_EXEC.P2_BLOQ];
+
+/** Só ALTA e MÉDIA bloqueiam a embarcação. BAIXA abre plano com prazo, sem bloquear. */
+export const PRAZO_BAIXA_DIAS = 120;
+export const bloqueiaCriticidade = (c) => ['alta', 'media'].includes(normCrit(c));
 
 export const isBloqueado = (status) => status === STATUS_EXEC.P1_BLOQ || status === STATUS_EXEC.P2_BLOQ;
 export const tipoAvaliado = (tipo) => !!TIPOS_CAMPO.find((t) => t.value === tipo)?.avaliado;
@@ -80,11 +89,11 @@ export function isNaoConforme(item, valor) {
 }
 
 /**
- * - Qualquer item ALTA não conforme => Crítico (bloqueia)
- * - Pontuação >= limiteCritico do modelo (se > 0) => Crítico (bloqueia)
+ * - Qualquer item ALTA ou MÉDIA não conforme => Crítico (bloqueia)
+ * - Só itens BAIXA não conformes => Liberado com ressalvas (plano com prazo de 120 dias)
  * - Alguma NC sem bloquear => Liberado com ressalvas
  */
-export function avaliarChecklist(respostas, limiteCritico = 0) {
+export function avaliarChecklist(respostas) {
     const ncPorCriticidade = { baixa: 0, media: 0, alta: 0 };
     let pontuacao = 0;
 
@@ -97,7 +106,7 @@ export function avaliarChecklist(respostas, limiteCritico = 0) {
     });
 
     const totalNaoConformes = ncPorCriticidade.baixa + ncPorCriticidade.media + ncPorCriticidade.alta;
-    const bloqueado = ncPorCriticidade.alta > 0 || (limiteCritico > 0 && pontuacao >= limiteCritico);
+    const bloqueado = ncPorCriticidade.alta > 0 || ncPorCriticidade.media > 0;
 
     let resultado = 'Liberado';
     if (bloqueado) resultado = 'Crítico';
@@ -142,6 +151,7 @@ export function statusSeverity(status) {
         [STATUS_EXEC.AG_P2]: 'warning',
         [STATUS_EXEC.LIBERADO]: 'success',
         [STATUS_EXEC.LIB_PEND]: 'info',
+        [STATUS_LIB_PEND_LEGADO]: 'info',
     }[status] || 'info';
 }
 
@@ -192,7 +202,30 @@ export function respostaPositiva(item, valor) {
     return !isNaoConforme(item, valor);
 }
 
-/** A foto é obrigatória, salvo quando o item dispensa foto em resposta positiva. */
+export const isNA = (item, valor) => item.tipo === 'conformidade' && valor === 'na';
+
+/** Foto obrigatória, salvo: N/A (só exige justificativa) ou resposta positiva em item que dispensa foto. */
 export function fotoObrigatoria(item, valor) {
+    if (isNA(item, valor)) return false;
     return !(item.dispensaFotoSeConforme && respostaPositiva(item, valor));
+}
+
+/** Identificação curta do plano de ação: #12345 */
+export function planoLabel(p) {
+    if (!p) return '';
+    const n = p.numericId ?? p.planoNumero;
+    return n ? `#${n}` : `#${String(p.objectId || p.planoId || '').slice(0, 6)}`;
+}
+
+/** Situação do prazo de um plano (planos BAIXA têm 120 dias). */
+export function prazoInfo(p) {
+    if (!p) return null;
+    if (bloqueiaCriticidade(p.criticidade) && !p.prazo) return { texto: 'Bloqueia a embarcação', severity: 'danger' };
+    if (!p.prazo) return null;
+    const prazo = new Date(p.prazo.iso ?? p.prazo);
+    if (p.status === 'Aprovado') return { texto: `Prazo ${formatDate(prazo)}`, severity: 'success' };
+    const dias = Math.ceil((prazo.setHours(23, 59, 59, 0) - Date.now()) / 86400000);
+    if (dias < 0) return { texto: `Vencido há ${-dias} dia(s)`, severity: 'danger', vencido: true };
+    if (dias <= 15) return { texto: `Vence em ${dias} dia(s)`, severity: 'warning' };
+    return { texto: `Vence em ${dias} dias (${formatDate(p.prazo)})`, severity: 'info' };
 }
