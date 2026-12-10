@@ -535,7 +535,7 @@ export default {
                                 </div>
                             </template>
                         </Column>
-                        <Column header="Ações" style="width: 210px">
+                        <Column header="Ações" style="width: 230px" frozen alignFrozen="right">
                             <template #body="{ data }">
                                 <div class="actions">
                                     <Button
@@ -546,7 +546,7 @@ export default {
                                         style="background-color: var(--secondary-color-gc); color: var(--primary-color-gc); border: none; font-weight: bold;"
                                         @click.stop="iniciarPasso2(data)"
                                     />
-                                    <Button icon="pi pi-file-pdf" rounded text title="Exportar PDF" @click.stop="abrirExportar(data)" />
+                                    <Button icon="pi pi-file-pdf" label="PDF" size="small" outlined title="Exportar relatório em PDF" @click.stop="abrirExportar(data)" />
                                     <Button v-if="canManage" icon="pi pi-trash" rounded text severity="danger" @click.stop="deleteExecution(data)" />
                                 </div>
                             </template>
@@ -660,6 +660,7 @@ export default {
             @realizarPasso2="iniciarPasso2"
             @solicitarLiberacao="abrirLiberacao($event, 'solicitar')"
             @assinarLiberacao="abrirLiberacao($event, 'assinar')"
+            @exportar="abrirExportar"
         />
         <Dialog
             v-model:visible="showExportar"

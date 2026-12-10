@@ -22,7 +22,7 @@ export default {
         visible: Boolean,
         execution: { type: Object, default: null },
     },
-    emits: ['update:visible', 'openPlan', 'realizarPasso2', 'solicitarLiberacao', 'assinarLiberacao'],
+    emits: ['update:visible', 'openPlan', 'realizarPasso2', 'solicitarLiberacao', 'assinarLiberacao', 'exportar'],
     data() {
         return { planos: [], loadingPlanos: false };
     },
@@ -130,6 +130,12 @@ export default {
                     <span class="infoAnswer">{{ formatDate(execution.dataLiberacao, true) }}</span>
                 </div>
                 <div class="grow"></div>
+                <Button
+                    icon="pi pi-file-pdf"
+                    label="Exportar PDF"
+                    class="pdfButton"
+                    @click="$emit('exportar', execution)"
+                />
                 <Button
                     v-if="podeSolicitar"
                     icon="pi pi-exclamation-circle"
@@ -467,6 +473,12 @@ export default {
 .acceptButton {
     background-color: var(--secondary-color-gc);
     border: none;
+    color: var(--primary-color-gc);
+    font-weight: bold;
+}
+.pdfButton {
+    background: #fff;
+    border: 1px solid var(--primary-color-gc);
     color: var(--primary-color-gc);
     font-weight: bold;
 }
