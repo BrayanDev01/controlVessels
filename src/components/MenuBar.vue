@@ -126,9 +126,9 @@ export default{
             <router-link to="/anomalies" class="buttonLink" v-if="userInfo?.accessLevel < 1">
                 <div>Anomalias</div>
             </router-link>
-            <!-- <router-link to="/checklists" class="buttonLink" v-if="userInfo?.accessLevel < 1">
+            <router-link to="/checklists" class="buttonLink" v-if="userInfo?.accessLevel < 1">
                 <div>Checklists</div>
-            </router-link> -->
+            </router-link>
             <div class="buttonLink" @click="logOut()">
                 <div>Sair</div>
             </div>
