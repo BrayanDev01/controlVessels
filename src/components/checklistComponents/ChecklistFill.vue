@@ -72,9 +72,16 @@ export default {
         checklistEmAndamento() {
             return this.passo === 1 && this.objetoId ? this.ocupados[this.objetoId] || null : null;
         },
+        /** NC ainda não tratada (Aberta/Reprovada): o item entra preenchido e travado */
         planoPorItem() {
             const m = {};
-            for (const p of this.planosAbertos) if (!m[p.itemId]) m[p.itemId] = p;
+            for (const p of this.planosAbertos) if (!m[p.itemId] && ['Aberto', 'Reprovado'].includes(p.status)) m[p.itemId] = p;
+            return m;
+        },
+        /** NC já tratada, aguardando a Qualidade: o item é avaliado de novo; se continuar NC, a mesma NC é reaberta */
+        aguardandoPorItem() {
+            const m = {};
+            for (const p of this.planosAbertos) if (!m[p.itemId] && p.status === 'Aguardando aprovação') m[p.itemId] = p;
             return m;
         },
         avaliacao() {
@@ -168,7 +175,7 @@ export default {
                 console.log(error);
             }
         },
-        /** Planos não aprovados desta embarcação: o item entra preenchido e travado, sem gerar plano novo. */
+        /** NCs não aprovadas desta embarcação. As não tratadas entram preenchidas e travadas, sem abrir NC nova. */
         async aplicarPlanosAbertos() {
             const objeto = this.objetoSelecionado;
             this.respostas.forEach((r) => {
@@ -265,6 +272,7 @@ export default {
                     objetoId: this.objetoId,
                     localidadeId: this.localidadeId,
                     localidade: localidade?.nome || '',
+                    executadoPor: this.executadoPor,
                     obs: this.obs.trim(),
                     respostas: this.respostas
                         .filter((r) => !r.plano)
@@ -277,14 +285,15 @@ export default {
                 });
 
                 const partes = [];
-                if (res.planos) partes.push(`${res.planos} plano(s) de ação aberto(s)`);
-                if (res.vinculados) partes.push(`${res.vinculados} item(ns) ligado(s) a plano já existente`);
+                if (res.planos) partes.push(`${res.planos} não conformidade(s) aberta(s)`);
+                if (res.reabertas) partes.push(`${res.reabertas} NC reaberta(s)`);
+                if (res.vinculados - (res.reabertas || 0) > 0) partes.push(`${res.vinculados - (res.reabertas || 0)} item(ns) ligado(s) a NC já existente`);
                 const extra = partes.length ? ` — ${partes.join(', ')}` : '';
                 if (res.bloqueado) {
                     this.$toast.add({
                         severity: 'error',
                         summary: `Passo ${this.passo} bloqueado`,
-                        detail: `Há não conformidade ALTA/MÉDIA${extra}. ${this.passo === 1 ? 'O passo 2' : 'A liberação'} depende da aprovação da Qualidade.`,
+                        detail: `Há não conformidade ALTA/MÉDIA${extra}. ${this.passo === 1 ? 'O passo 2 libera' : 'A embarcação libera'} assim que elas forem tratadas.`,
                         life: 8000,
                     });
                 } else {
@@ -360,7 +369,7 @@ export default {
                     <i class="pi pi-ban"></i> ALTA/MÉDIA não conforme: embarcação bloqueada
                 </div>
                 <div v-else-if="avaliacao.ncPorCriticidade.baixa" class="baixaMsg">
-                    <i class="pi pi-clock"></i> BAIXA não bloqueia: plano com prazo de 120 dias
+                    <i class="pi pi-clock"></i> BAIXA não bloqueia: NC com prazo de 120 dias
                 </div>
             </div>
 
@@ -413,10 +422,10 @@ export default {
                 <div class="herdadasHead">
                     <i class="pi pi-history"></i>
                     <div>
-                        <b>{{ planosAbertos.length }} plano(s) de ação em aberto desta embarcação</b><br />
+                        <b>{{ planosAbertos.length }} não conformidade(s) em aberto desta embarcação</b><br />
                         <small>
-                            Os itens abaixo já entram preenchidos com o plano existente e não abrem plano novo.
-                            ALTA/MÉDIA continuam bloqueando até a Qualidade aprovar.
+                            As ainda não tratadas entram preenchidas e travadas (não abrem NC nova); ALTA/MÉDIA bloqueiam até serem tratadas.
+                            As que aguardam aprovação da Qualidade são avaliadas de novo: se o problema continuar, a mesma NC é reaberta.
                         </small>
                     </div>
                 </div>
@@ -454,19 +463,24 @@ export default {
                     <EvidenceGallery :files="r.fotoReferencia" />
                 </div>
 
-                <!-- Item com plano de ação já aberto: entra preenchido e travado -->
+                <!-- Item com NC ainda não tratada: entra preenchido e travado -->
                 <div v-if="r.plano" class="lockedBox">
                     <div class="inline">
                         <i class="pi pi-lock"></i>
-                        <span>Plano de ação <b>{{ planoLabel(r.plano) }}</b> em aberto ({{ r.plano.status }})</span>
+                        <span>Não conformidade <b>{{ planoLabel(r.plano) }}</b> em aberto ({{ r.plano.status }})</span>
                         <Tag v-if="prazoInfo(r.plano)" :value="prazoInfo(r.plano).texto" :severity="prazoInfo(r.plano).severity" />
                     </div>
                     <div>Resposta: <b>{{ r.plano.respostaDada || valorLegivel(r) }}</b> — {{ r.obs }}</div>
                     <EvidenceGallery v-if="r.evidencias.length" :files="r.evidencias" />
-                    <small class="hint">Será tratado pelo plano existente. Não abre plano novo.</small>
+                    <small class="hint">Será tratada pela NC existente. Não abre NC nova.</small>
                 </div>
 
                 <template v-else>
+                    <div v-if="aguardandoPorItem[r.id]" class="aguardandoBox">
+                        <i class="pi pi-hourglass"></i>
+                        NC <b>{{ planoLabel(aguardandoPorItem[r.id]) }}</b> tratada, aguardando aprovação da Qualidade.
+                        Se o problema continuar, marque "Não conforme": a mesma NC será reaberta.
+                    </div>
                     <div v-if="passo === 2 && respostasPasso1[r.id]" class="passo1Ref" :class="{ wasNC: respostasPasso1[r.id].naoConforme }">
                         <i class="pi pi-history"></i>
                         No passo 1: <b>{{ valorLegivel(respostasPasso1[r.id]) }}</b>
@@ -774,6 +788,14 @@ export default {
     flex-direction: column;
     gap: 6px;
 }
+.aguardandoBox {
+    margin-left: 40px;
+    font-size: 0.85rem;
+    background: #fffbeb;
+    color: #92400e;
+    border-radius: 6px;
+    padding: 6px 10px;
+}
 .referencia {
     margin-left: 40px;
     display: flex;
@@ -785,7 +807,7 @@ export default {
 }
 @media (max-width: 600px) {
     .grid4 { grid-template-columns: 1fr; }
-    .itemInput, .ncBox, .photoBox, .passo1Ref, .lockedBox, .referencia { padding-left: 0; margin-left: 0; }
+    .itemInput, .ncBox, .photoBox, .passo1Ref, .lockedBox, .referencia, .aguardandoBox { padding-left: 0; margin-left: 0; }
     .selectInput { min-width: 100%; }
 }
 </style>

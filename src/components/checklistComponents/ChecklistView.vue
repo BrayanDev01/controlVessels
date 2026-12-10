@@ -154,7 +154,7 @@ export default {
                     <template v-else-if="lp.status === 'Recusada'">
                         <b>Liberação recusada</b> por {{ lp.recusadoPor }}: "{{ lp.motivoRecusa }}"
                     </template>
-                    <template v-else>Solicitação de liberação cancelada (planos aprovados antes da assinatura).</template>
+                    <template v-else>Solicitação de liberação cancelada (as não conformidades foram tratadas antes da assinatura).</template>
                 </div>
                 <Button
                     v-if="lp.status === 'Solicitada'"
@@ -168,7 +168,7 @@ export default {
             <div v-if="planosTransferidos().length" class="banner muted">
                 <i class="pi pi-arrow-right"></i>
                 <div class="grow">
-                    <b>{{ planosTransferidos().length }} pendência(s) passaram para o checklist seguinte desta embarcação</b>
+                    <b>{{ planosTransferidos().length }} não conformidade(s) passaram para o checklist seguinte desta embarcação</b>
                     <div v-for="pl in planosTransferidos()" :key="pl.objectId" class="planRow" @click="$emit('openPlan', pl)">
                         <b class="planoNum">{{ planoLabel(pl) }}</b>
                         <span class="grow">{{ pl.itemLabel }}</span>
@@ -192,7 +192,7 @@ export default {
                             <span class="infoTitle">Executado por</span><span>{{ p.dados.executadoPor }}</span>
                             <span class="infoTitle">Localidade</span><span>{{ p.dados.localidade }}</span>
                             <span class="infoTitle">Data</span><span>{{ formatDate(p.dados.data, true) }}</span>
-                            <span class="infoTitle">Planos já existentes</span><span>{{ p.dados.planosVinculados || 0 }}</span>
+                            <span class="infoTitle">NCs já existentes</span><span>{{ p.dados.planosVinculados || 0 }}</span>
                             <span class="infoTitle">Não conformidades</span>
                             <span class="tags">
                                 <Tag severity="info" :value="`BAIXA ${p.dados.ncPorCriticidade?.baixa || 0}`" />
@@ -203,7 +203,7 @@ export default {
                         <p v-if="p.dados.obs" class="obs">Obs.: {{ p.dados.obs }}</p>
 
                         <div v-if="planosDoPasso(p.n).length" class="planos">
-                            <div class="subTitle">Planos de ação ({{ planosDoPasso(p.n).length }})</div>
+                            <div class="subTitle">Não conformidades ({{ planosDoPasso(p.n).length }})</div>
                             <div v-for="pl in planosDoPasso(p.n)" :key="pl.objectId" class="planRow" @click="$emit('openPlan', pl)">
                                 <Tag :value="criticidadeInfo(pl.criticidade).label" :severity="criticidadeInfo(pl.criticidade).severity" />
                                 <b class="planoNum">{{ planoLabel(pl) }}</b>
@@ -229,7 +229,7 @@ export default {
                         </template>
                         <template v-else>
                             <i class="pi pi-lock"></i>
-                            <span>Bloqueado até a Qualidade aprovar os planos de ação do passo 1.</span>
+                            <span>Bloqueado até as não conformidades ALTA/MÉDIA do passo 1 serem tratadas.</span>
                         </template>
                     </div>
                 </div>

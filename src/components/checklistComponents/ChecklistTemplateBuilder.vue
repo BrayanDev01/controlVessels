@@ -286,7 +286,7 @@ export default {
                     <div class="legend">
                         <Tag severity="danger" value="ALTA bloqueia" />
                         <Tag severity="warning" value="MÉDIA bloqueia" />
-                        <Tag severity="info" value="BAIXA: plano com prazo de 120 dias" />
+                        <Tag severity="info" value="BAIXA: NC com prazo de 120 dias" />
                     </div>
                 </div>
 
@@ -377,7 +377,7 @@ export default {
                     </div>
 
                     <div v-if="item.tipo === 'conformidade'" class="subConfig">
-                        <span class="hint">O operador escolhe entre <b>Conforme</b>, <b>Não conforme</b> e <b>N/A</b>. "Não conforme" abre plano de ação; "N/A" exige justificativa.</span>
+                        <span class="hint">O operador escolhe entre <b>Conforme</b>, <b>Não conforme</b> e <b>N/A</b>. "Não conforme" abre uma não conformidade (NC); "N/A" exige justificativa.</span>
                     </div>
 
                     <div class="field">

@@ -93,10 +93,12 @@ export default {
                 });
                 this.$toast.add({
                     severity: res.emailEnviado ? 'success' : 'warn',
-                    summary: 'Enviado para aprovação',
-                    detail: res.emailEnviado
-                        ? 'A Qualidade foi notificada por e-mail.'
-                        : 'Enviado, mas o e-mail não foi disparado (verifique os e-mails da Qualidade em Cadastros e o SMTP).',
+                    summary: 'Não conformidade tratada',
+                    detail:
+                        (res.execucaoStatus === 'Aguardando passo 2' ? 'Passo 2 liberado. ' : res.execucaoStatus === 'Liberado' ? 'Checklist liberado. ' : '') +
+                        (res.emailEnviado
+                            ? 'A Qualidade foi avisada por e-mail para aprovar.'
+                            : 'O e-mail para a Qualidade não foi disparado (verifique os e-mails da Qualidade e o SMTP).'),
                     life: 5000,
                 });
                 this.$emit('reGet');
@@ -119,7 +121,7 @@ export default {
                     aprovar,
                     motivo: this.motivo.trim(),
                 });
-                let detail = aprovar ? 'Plano aprovado.' : 'Plano reprovado e devolvido para tratamento.';
+                let detail = aprovar ? 'Não conformidade aprovada.' : 'Não conformidade reprovada e devolvida para tratamento.';
                 if (res.execucaoStatus === 'Aguardando passo 2') detail += ' Passo 2 liberado.';
                 if (res.execucaoStatus === 'Liberado') detail += ' Checklist liberado.';
                 this.$toast.add({ severity: aprovar ? 'success' : 'warn', summary: 'Avaliação registrada', detail, life: 5000 });
@@ -145,7 +147,7 @@ export default {
         modal
         maximizable
         :draggable="false"
-        :header="form ? `Plano de ação ${planoLabel(form)}` : 'Plano de ação'"
+        :header="form ? `Não Conformidade ${planoLabel(form)}` : 'Não Conformidade'"
         :style="{ width: '70vw' }"
         :breakpoints="{ '960px': '98vw' }"
     >
@@ -177,7 +179,7 @@ export default {
             <div v-if="prazoInfo(form)" class="banner" :class="prazoInfo(form).severity === 'danger' ? 'danger' : prazoInfo(form).severity === 'success' ? 'success' : 'warning'">
                 <i class="pi" :class="bloqueiaCriticidade(form.criticidade) ? 'pi-ban' : 'pi-clock'"></i>
                 <div v-if="bloqueiaCriticidade(form.criticidade)">
-                    <b>Bloqueia a embarcação</b> (criticidade {{ criticidadeInfo(form.criticidade).label }}) até a Qualidade aprovar.
+                    <b>Bloqueia a embarcação</b> (criticidade {{ criticidadeInfo(form.criticidade).label }}) até ser tratada (foto do depois enviada). A aprovação da Qualidade vem depois e não trava a embarcação.
                 </div>
                 <div v-else>
                     <b>Prazo para resolver: {{ formatDate(form.prazo) }}</b> — {{ prazoInfo(form).texto }}.
@@ -188,8 +190,8 @@ export default {
             <div v-if="form.herdadoDe" class="banner warning">
                 <i class="pi pi-history"></i>
                 <div>
-                    <b>Plano de um checklist anterior:</b> o problema continuava em aberto e o plano foi vinculado
-                    ao checklist de {{ formatDate(form.herdadoEm, true) }}, sem abrir plano novo.
+                    <b>NC de um checklist anterior:</b> o problema continuava em aberto e a NC foi vinculada
+                    ao checklist de {{ formatDate(form.herdadoEm, true) }}, sem abrir outra.
                     <template v-if="form.reincidencias?.length"> Reincidiu {{ form.reincidencias.length }} vez(es) desde então.</template>
                 </div>
             </div>
@@ -246,7 +248,7 @@ export default {
 
             <div v-if="form.status === 'Aguardando aprovação' && !podeAvaliar" class="banner warning">
                 <i class="pi pi-clock"></i>
-                <div>Aguardando aprovação da Qualidade (enviado por {{ form.enviadoPor }} em {{ formatDate(form.enviadoEm, true) }}).</div>
+                <div>Tratada por {{ form.enviadoPor }} em {{ formatDate(form.enviadoEm, true) }} — aguardando aprovação da Qualidade (não bloqueia a embarcação).</div>
             </div>
 
             <details v-if="form.historico?.length" class="historico">
@@ -261,7 +263,7 @@ export default {
             <Button label="Fechar" class="rejectButton" @click="close" />
             <template v-if="editavel">
                 <Button label="Salvar rascunho" icon="pi pi-save" class="rejectButton" :loading="saving" @click="salvarRascunho" />
-                <Button label="Enviar para aprovação" icon="pi pi-send" class="acceptButton" :loading="saving" @click="enviarAprovacao" />
+                <Button label="Marcar como tratada" icon="pi pi-check-square" class="acceptButton" :loading="saving" @click="enviarAprovacao" />
             </template>
             <template v-if="podeAvaliar">
                 <Button

@@ -6,6 +6,7 @@ import ChecklistView from '../components/checklistComponents/ChecklistView.vue';
 import ActionPlanModal from '../components/checklistComponents/ActionPlanModal.vue';
 import LiberacaoPendenciaDialog from '../components/checklistComponents/LiberacaoPendenciaDialog.vue';
 import CadastrosChecklist from '../components/checklistComponents/CadastrosChecklist.vue';
+import { imprimirRelatorio, montarRelatorioHtml } from '../utils/checklistRelatorio.js';
 import { FilterMatchMode } from 'primevue/api';
 import SelectButton from 'primevue/selectbutton';
 import { apiError, callFunction, count, get, list, pointer, remove, update } from '../services/checklistApi.js';
@@ -49,7 +50,7 @@ export default {
             loadingPlans: true,
 
             filtroPlano: 'Pendentes',
-            opcoesFiltroPlano: ['Pendentes', 'Aguardando aprovação', 'Aprovados', 'Todos'],
+            opcoesFiltroPlano: ['Pendentes', 'Aguardando aprovação', 'Aprovadas', 'Todas'],
 
             filtersTemplates: { global: { value: null, matchMode: FilterMatchMode.CONTAINS } },
             filtersExecutions: { global: { value: null, matchMode: FilterMatchMode.CONTAINS } },
@@ -66,6 +67,9 @@ export default {
             showActionPlan: false,
             planForEdit: null,
             showLiberacao: false,
+            showExportar: false,
+            exportExecution: null,
+            exportando: false,
             liberacaoMode: 'solicitar',
             liberacaoExecution: null,
         };
@@ -83,7 +87,7 @@ export default {
                     return this.actionPlans.filter((p) => p.status !== STATUS_PLANO.APROVADO);
                 case 'Aguardando aprovação':
                     return this.actionPlans.filter((p) => p.status === STATUS_PLANO.AGUARDANDO);
-                case 'Aprovados':
+                case 'Aprovadas':
                     return this.actionPlans.filter((p) => p.status === STATUS_PLANO.APROVADO);
                 default:
                     return this.actionPlans;
@@ -142,11 +146,44 @@ export default {
         async getActionPlans() {
             this.loadingPlans = true;
             try {
-                this.actionPlans = await list('ChecklistActionPlan');
+                this.actionPlans = await list('ChecklistActionPlan', { include: 'execution' });
             } catch (error) {
                 console.log(error);
             } finally {
                 this.loadingPlans = false;
+            }
+        },
+        /** localidade e data/hora do passo em que a NC foi aberta (registros antigos: busca no checklist) */
+        localidadeNC(p) {
+            return p.localidade || p.execution?.[`passo${p.passo || 1}`]?.localidade || '-';
+        },
+        dataChecklistNC(p) {
+            return p.dataChecklist || p.execution?.[`passo${p.passo || 1}`]?.data || p.createdAt;
+        },
+        // ---------- Relatório em PDF ----------
+        abrirExportar(e) {
+            this.exportExecution = e;
+            this.showExportar = true;
+        },
+        async exportarPdf(comImagens) {
+            const e = this.exportExecution;
+            this.exportando = true;
+            try {
+                // NCs do checklist (inclusive as que passaram para um checklist seguinte)
+                const planos = await list('ChecklistActionPlan', {
+                    where: JSON.stringify({
+                        $or: [{ execution: pointer('ChecklistExecution', e.objectId) }, { execucoesAnteriores: e.objectId }],
+                    }),
+                    order: 'createdAt',
+                });
+                const html = montarRelatorioHtml(e, planos, { comImagens, usuario: this.userInfos });
+                this.showExportar = false;
+                await imprimirRelatorio(html);
+            } catch (error) {
+                console.log(error);
+                this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error, 'Não foi possível gerar o relatório'), life: 4000 });
+            } finally {
+                this.exportando = false;
             }
         },
         reloadExecAndPlans() {
@@ -258,7 +295,7 @@ export default {
         // ---------- Exclusões ----------
         async deleteExecution(e) {
             const planos = this.actionPlans.filter((p) => p.execution?.objectId === e.objectId);
-            const aviso = planos.length ? `\n\nOs ${planos.length} plano(s) de ação vinculado(s) também serão excluídos.` : '';
+            const aviso = planos.length ? `\n\nAs ${planos.length} não conformidade(s) vinculada(s) também serão excluídas.` : '';
             if (!window.confirm(`Excluir o checklist "${e.templateName}" de ${e.objeto}?${aviso}`)) return;
             try {
                 const vinculados = await list('ChecklistActionPlan', {
@@ -274,13 +311,13 @@ export default {
             }
         },
         async deletePlan(p) {
-            if (!window.confirm(`Excluir o plano de ação do item "${p.itemLabel}" (${p.objeto})?`)) return;
+            if (!window.confirm(`Excluir a não conformidade ${planoLabel(p)} do item "${p.itemLabel}" (${p.objeto})?`)) return;
             try {
                 await remove('ChecklistActionPlan', p.objectId);
                 if (p.execution?.objectId) {
                     await callFunction('checklistRecalcularStatus', { executionId: p.execution.objectId });
                 }
-                this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: 'Plano de ação excluído', life: 3000 });
+                this.$toast.add({ severity: 'success', summary: 'Sucesso!', detail: 'Não conformidade excluída', life: 3000 });
                 this.reloadExecAndPlans();
             } catch (error) {
                 this.$toast.add({ severity: 'error', summary: 'Erro', detail: apiError(error), life: 3000 });
@@ -330,7 +367,7 @@ export default {
                     <span class="kpiValue">{{ kpis.aguardandoP2 }}</span>
                 </div>
                 <div class="kpi" :class="{ alert: kpis.emTratamento }">
-                    <span class="infoTitle">Planos em tratamento</span>
+                    <span class="infoTitle">NCs a tratar</span>
                     <span class="kpiValue">{{ kpis.emTratamento }}</span>
                 </div>
                 <div class="kpi" :class="{ warn: kpis.aguardandoAprovacao }">
@@ -338,7 +375,7 @@ export default {
                     <span class="kpiValue">{{ kpis.aguardandoAprovacao }}</span>
                 </div>
                 <div class="kpi" :class="{ alert: kpis.prazosVencidos }">
-                    <span class="infoTitle">Planos com prazo vencido</span>
+                    <span class="infoTitle">NCs com prazo vencido</span>
                     <span class="kpiValue">{{ kpis.prazosVencidos }}</span>
                 </div>
                 <div class="kpi" :class="{ warn: kpis.aguardandoGestor }">
@@ -498,7 +535,7 @@ export default {
                                 </div>
                             </template>
                         </Column>
-                        <Column header="Ações" style="width: 170px">
+                        <Column header="Ações" style="width: 210px">
                             <template #body="{ data }">
                                 <div class="actions">
                                     <Button
@@ -509,6 +546,7 @@ export default {
                                         style="background-color: var(--secondary-color-gc); color: var(--primary-color-gc); border: none; font-weight: bold;"
                                         @click.stop="iniciarPasso2(data)"
                                     />
+                                    <Button icon="pi pi-file-pdf" rounded text title="Exportar PDF" @click.stop="abrirExportar(data)" />
                                     <Button v-if="canManage" icon="pi pi-trash" rounded text severity="danger" @click.stop="deleteExecution(data)" />
                                 </div>
                             </template>
@@ -516,11 +554,11 @@ export default {
                     </DataTable>
                 </TabPanel>
 
-                <!-- ================= ABA 3: PLANOS DE AÇÃO ================= -->
+                <!-- ================= ABA 3: NÃO CONFORMIDADES ================= -->
                 <TabPanel>
                     <template #header>
                         <i class="pi pi-exclamation-triangle tabIcon"></i>
-                        <span>Planos de Ação</span>
+                        <span>Não Conformidades</span>
                         <Tag v-if="kpis.emTratamento + kpis.aguardandoAprovacao" severity="danger" :value="kpis.emTratamento + kpis.aguardandoAprovacao" style="margin-left: 8px" />
                     </template>
                     <DataTable
@@ -528,7 +566,7 @@ export default {
                         :loading="loadingPlans"
                         dataKey="objectId"
                         v-model:filters="filtersPlans"
-                        :globalFilterFields="['numericId', 'checklistName', 'objeto', 'itemLabel', 'status', 'descricaoProblema']"
+                        :globalFilterFields="['numericId', 'checklistName', 'objeto', 'localidade', 'itemLabel', 'status', 'descricaoProblema']"
                         scrollable
                         scrollHeight="600px"
                         removableSort
@@ -546,7 +584,7 @@ export default {
                             </div>
                         </template>
                         <template #empty>
-                            <div class="emptyTable"><strong>Nenhum plano de ação</strong></div>
+                            <div class="emptyTable"><strong>Nenhuma não conformidade</strong></div>
                         </template>
                         <template #loading>
                             <div class="loadingBox"><span class="loader"></span></div>
@@ -559,6 +597,12 @@ export default {
                             <template #body="{ data }">{{ formatDate(data.createdAt) }}</template>
                         </Column>
                         <Column field="objeto" header="Objeto" sortable></Column>
+                        <Column header="Localidade" sortable sortField="localidade">
+                            <template #body="{ data }">{{ localidadeNC(data) }}</template>
+                        </Column>
+                        <Column header="Data / hora do checklist" sortable sortField="dataChecklist.iso" style="width: 150px">
+                            <template #body="{ data }">{{ formatDate(dataChecklistNC(data), true) }}</template>
+                        </Column>
                         <Column field="checklistName" header="Checklist" sortable></Column>
                         <Column field="passo" header="Passo" sortable style="width: 90px"></Column>
                         <Column field="itemLabel" header="Item"></Column>
@@ -617,6 +661,25 @@ export default {
             @solicitarLiberacao="abrirLiberacao($event, 'solicitar')"
             @assinarLiberacao="abrirLiberacao($event, 'assinar')"
         />
+        <Dialog
+            v-model:visible="showExportar"
+            modal
+            :draggable="false"
+            header="Exportar relatório em PDF"
+            :style="{ width: '440px' }"
+            :breakpoints="{ '520px': '96vw' }"
+        >
+            <div v-if="exportExecution" class="exportBox">
+                <div><b>{{ exportExecution.templateName }}</b> — {{ exportExecution.objeto }}</div>
+                <div>Deseja o relatório com as imagens (fotos das respostas e das não conformidades)?</div>
+                <small class="hint">Com imagens o arquivo fica maior e pode demorar alguns segundos para montar.</small>
+                <small class="hint">Na janela que abrir, escolha <b>Salvar como PDF</b> como destino.</small>
+            </div>
+            <template #footer>
+                <Button label="Sem imagens" icon="pi pi-file" class="rejectButton" :disabled="exportando" @click="exportarPdf(false)" />
+                <Button label="Com imagens" icon="pi pi-images" class="acceptButton" :loading="exportando" @click="exportarPdf(true)" />
+            </template>
+        </Dialog>
         <ActionPlanModal v-model:visible="showActionPlan" :plan="planForEdit" @reGet="reloadExecAndPlans()" />
         <LiberacaoPendenciaDialog
             v-model:visible="showLiberacao"
@@ -708,6 +771,22 @@ export default {
     display: flex;
     gap: 4px;
     flex-wrap: wrap;
+}
+.exportBox {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.acceptButton {
+    background-color: var(--secondary-color-gc);
+    color: var(--primary-color-gc);
+    border: none;
+    font-weight: bold;
+}
+.rejectButton {
+    background-color: var(--white-gc);
+    border: 1px solid var(--primary-color-gc);
+    color: var(--primary-color-gc);
 }
 .hint {
     color: gray;

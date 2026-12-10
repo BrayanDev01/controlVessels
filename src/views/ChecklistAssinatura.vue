@@ -175,7 +175,7 @@ export default {
                 </div>
                 <div v-else-if="lp?.status === 'Cancelada'" class="banner muted">
                     <i class="pi pi-info-circle"></i>
-                    <div>Esta solicitação foi cancelada: os planos de ação foram aprovados antes da assinatura.</div>
+                    <div>Esta solicitação foi cancelada: as não conformidades foram tratadas antes da assinatura.</div>
                 </div>
                 <div v-else-if="!lp" class="banner muted">
                     <i class="pi pi-info-circle"></i>
